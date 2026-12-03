@@ -1,0 +1,57 @@
+name: Build
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main, master]
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v3
+        with: { gradle-version: 8.7 }
+      - run: gradle assembleDebug --no-daemon
+      - run: cp app/build/outputs/apk/debug/app-debug.apk AudioRecorder.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: AudioRecorder.apk }
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install pyaudiowpatch pyinstaller
+      - name: Build exe
+        working-directory: windows
+        run: pyinstaller --noconsole --onefile --name SystemAudioRecorder --collect-all pyaudiowpatch recorder_gui.py
+      - name: Add ffmpeg and zip
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_tmp
+          $ff = (Get-ChildItem ffmpeg_tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName
+          Copy-Item $ff windows/dist/ffmpeg.exe
+          Compress-Archive -Path windows/dist/* -DestinationPath SystemAudioRecorder_Windows.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: SystemAudioRecorder_Windows.zip }
+
+  release:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out }
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Audio Recorder (latest)
+          files: |
+            out/android/AudioRecorder.apk
+            out/windows/SystemAudioRecorder_Windows.zip
