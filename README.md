@@ -1,10 +1,10 @@
 # Audio Recorder
 
-Запись системного звука (и экрана на Windows) в любые аудио/видео форматы + конвертер файлов.
+Запись системного звука и экрана (Windows и Android) в любые форматы + конвертер аудио/видео файлов.
 
-После каждого push на GitHub автоматически собираются готовые файлы. Скачать:
+После каждого push на GitHub автоматически собираются готовые файлы:
 
-- Android (APK): `https://github.com/ВАШ_ЛОГИН/audio-recorder/releases/download/latest/AudioRecorder.apk`
-- Windows (ZIP с .exe): `https://github.com/ВАШ_ЛОГИН/audio-recorder/releases/download/latest/SystemAudioRecorder_Windows.zip`
+- Android (APK): `https://github.com/pugachej6-cpu/audio-recorder/releases/download/latest/AudioRecorder.apk`
+- Windows (ZIP с .exe): `https://github.com/pugachej6-cpu/audio-recorder/releases/download/latest/SystemAudioRecorder_Windows.zip`
 
-Подробности: `windows/README.txt`.
+Подробности: `windows/README.txt` и `android/README.txt`.

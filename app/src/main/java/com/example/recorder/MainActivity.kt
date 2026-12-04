@@ -9,6 +9,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.DisplayMetrics
 import android.view.Gravity
 import android.widget.*
 
@@ -18,18 +19,25 @@ class MainActivity : Activity() {
     private val RC_PERM = 3
 
     private lateinit var folderText: TextView
+    private lateinit var modeSpinner: Spinner
     private lateinit var qualitySpinner: Spinner
     private lateinit var formatSpinner: Spinner
+    private lateinit var resSpinner: Spinner
+    private lateinit var fpsSpinner: Spinner
+    private lateinit var vformatSpinner: Spinner
     private lateinit var btn: Button
     private lateinit var status: TextView
     private var treeUri: Uri? = null
 
+    private val modes = arrayOf("audio", "screen_audio", "screen")
+    private val modeLabels = arrayOf("Только звук", "Экран + звук", "Только экран (без звука)")
+
     private val qualities = arrayOf("max", "high", "medium", "low")
     private val qualityLabels = arrayOf(
-        "Максимальное (WAV: 96 кГц, float 32 бит)",
-        "Высокое (WAV: 48 кГц, float 32 бит)",
-        "Среднее (48 кГц, 16 бит)",
-        "Низкое (44.1 кГц, 16 бит)"
+        "Максимальное (звук WAV 96 кГц float; видео макс. битрейт)",
+        "Высокое",
+        "Среднее",
+        "Низкое"
     )
     private val formats = arrayOf("wav", "aac", "opus")
     private val formatLabels = arrayOf(
@@ -37,6 +45,25 @@ class MainActivity : Activity() {
         "AAC .m4a — сжатый, играет везде",
         "Opus .ogg — сжатый, лучший звук при малом размере"
     )
+    // стандартные разрешения по короткой стороне; 0 = как на экране
+    private val resValues = intArrayOf(0, 2160, 1440, 1080, 720, 480, 360, 240)
+    private val resLabels = arrayOf(
+        "Как на экране", "2160p (4K)", "1440p (QHD)", "1080p (Full HD)",
+        "720p (HD)", "480p", "360p", "240p"
+    )
+    private val fpsValues = intArrayOf(60, 50, 30, 25, 24, 15)
+    private val vformats = arrayOf("h264", "h265", "vp9")
+    private val vformatLabels = arrayOf(
+        "MP4 · H.264 (играет везде)",
+        "MP4 · H.265 / HEVC (меньше размер)",
+        "WebM · VP9 (если поддерживает телефон)"
+    )
+
+    private fun spinner(items: Array<String>) = Spinner(this).apply {
+        adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items)
+    }
+
+    private fun label(t: String) = TextView(this).apply { text = "\n$t" }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -45,24 +72,34 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
         }
-        root.addView(TextView(this).apply { text = "Запись звука из любых приложений"; textSize = 20f })
+        // торговая марка в левом верхнем углу
+        root.addView(ImageView(this).apply {
+            setImageResource(R.drawable.panacea_logo)
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_START
+            layoutParams = LinearLayout.LayoutParams(
+                (130 * resources.displayMetrics.density).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
+        })
+        root.addView(TextView(this).apply { text = "Запись звука и экрана"; textSize = 20f })
 
         val pick = Button(this).apply { text = "Выбрать папку для записей" }
         folderText = TextView(this).apply { text = "Папка не выбрана" }
-        qualitySpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, qualityLabels)
-        }
-        formatSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, formatLabels)
-        }
+        modeSpinner = spinner(modeLabels)
+        qualitySpinner = spinner(qualityLabels)
+        formatSpinner = spinner(formatLabels)
+        resSpinner = spinner(resLabels).apply { setSelection(3) }
+        fpsSpinner = spinner(Array(fpsValues.size) { "${fpsValues[it]} кадров/с" }).apply { setSelection(2) }
+        vformatSpinner = spinner(vformatLabels)
         btn = Button(this).apply { text = "● Начать запись" }
         status = TextView(this).apply { gravity = Gravity.START; setPadding(0, pad, 0, 0) }
 
         root.addView(pick); root.addView(folderText)
-        root.addView(TextView(this).apply { text = "\nФормат файла:" })
-        root.addView(formatSpinner)
-        root.addView(TextView(this).apply { text = "\nКачество:" })
-        root.addView(qualitySpinner)
+        root.addView(label("Что записывать:")); root.addView(modeSpinner)
+        root.addView(label("Качество:")); root.addView(qualitySpinner)
+        root.addView(label("Формат звука (режим «Только звук»):")); root.addView(formatSpinner)
+        root.addView(label("Разрешение видео:")); root.addView(resSpinner)
+        root.addView(label("Частота кадров:")); root.addView(fpsSpinner)
+        root.addView(label("Формат видео:")); root.addView(vformatSpinner)
         root.addView(btn); root.addView(status)
         setContentView(ScrollView(this).apply { addView(root) })
 
@@ -82,22 +119,26 @@ class MainActivity : Activity() {
             startActivityForResult(i, RC_TREE)
         }
         btn.setOnClickListener {
-            if (RecorderService.isRunning) {
-                stopService(Intent(this, RecorderService::class.java)); refresh()
+            if (running()) {
+                stopService(Intent(this, RecorderService::class.java))
+                stopService(Intent(this, ScreenRecorderService::class.java))
+                refresh()
             } else if (treeUri == null) {
                 Toast.makeText(this, "Сначала выберите папку", Toast.LENGTH_SHORT).show()
             } else askPermissions()
         }
     }
 
+    private fun running() = RecorderService.isRunning || ScreenRecorderService.isRunning
+
     override fun onResume() { super.onResume(); refresh() }
 
     private fun refresh() {
         btn.postDelayed({
-            btn.text = if (RecorderService.isRunning) "■ Остановить и сохранить" else "● Начать запись"
-            status.text = if (RecorderService.isRunning)
+            btn.text = if (running()) "■ Остановить и сохранить" else "● Начать запись"
+            status.text = if (running())
                 "Идёт запись. Включите музыку/видео в любом приложении." else ""
-        }, 300)
+        }, 400)
     }
 
     private fun askPermissions() {
@@ -131,11 +172,20 @@ class MainActivity : Activity() {
             getSharedPreferences("p", Context.MODE_PRIVATE).edit().putString("tree", treeUri.toString()).apply()
             folderText.text = "Папка: " + treeUri!!.lastPathSegment
         } else if (req == RC_CAPTURE && res == RESULT_OK && data != null) {
-            val i = Intent(this, RecorderService::class.java).apply {
+            val mode = modes[modeSpinner.selectedItemPosition]
+            val dm = DisplayMetrics()
+            windowManager.defaultDisplay.getRealMetrics(dm)
+            val svc = if (mode == "audio") RecorderService::class.java else ScreenRecorderService::class.java
+            val i = Intent(this, svc).apply {
                 putExtra("code", res); putExtra("data", data)
                 putExtra("tree", treeUri.toString())
+                putExtra("mode", mode)
                 putExtra("quality", qualities[qualitySpinner.selectedItemPosition])
                 putExtra("format", formats[formatSpinner.selectedItemPosition])
+                putExtra("res", resValues[resSpinner.selectedItemPosition])
+                putExtra("fps", fpsValues[fpsSpinner.selectedItemPosition])
+                putExtra("vformat", vformats[vformatSpinner.selectedItemPosition])
+                putExtra("sw", dm.widthPixels); putExtra("sh", dm.heightPixels); putExtra("dpi", dm.densityDpi)
             }
             startForegroundService(i); refresh()
         }

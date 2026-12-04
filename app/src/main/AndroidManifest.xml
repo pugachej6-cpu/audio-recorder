@@ -6,7 +6,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
     <application
-        android:label="Audio Recorder"
+        android:icon="@drawable/ic_launcher_logo"
+        android:label="Panacea Recorder"
         android:theme="@android:style/Theme.Material.Light.DarkActionBar">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
@@ -14,6 +15,9 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <service android:name=".ScreenRecorderService"
+                 android:exported="false"
+                 android:foregroundServiceType="mediaProjection"/>
         <service android:name=".RecorderService"
                  android:exported="false"
                  android:foregroundServiceType="mediaProjection"/>
