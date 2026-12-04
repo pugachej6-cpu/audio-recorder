@@ -16,9 +16,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
         with: { gradle-version: 8.7 }
       - run: gradle assembleDebug --no-daemon
-      - run: cp app/build/outputs/apk/debug/app-debug.apk AudioRecorder.apk
+      - run: cp app/build/outputs/apk/debug/app-debug.apk AudioVideoRecorder.apk
       - uses: actions/upload-artifact@v4
-        with: { name: android, path: AudioRecorder.apk }
+        with: { name: android, path: AudioVideoRecorder.apk }
 
   windows:
     runs-on: windows-latest
@@ -29,7 +29,7 @@ jobs:
       - run: pip install pyaudiowpatch pyinstaller
       - name: Build exe
         working-directory: windows
-        run: pyinstaller --noconsole --onefile --name SystemAudioRecorder --icon panacea.ico --add-data "panacea_logo.png;." --collect-all pyaudiowpatch recorder_gui.py
+        run: pyinstaller --noconsole --onefile --name AudioVideoRecorder --icon app.ico --add-data "panacea_logo.png;." --add-data "app_icon.png;." --collect-all pyaudiowpatch recorder_gui.py
       - name: Add ffmpeg and zip
         shell: pwsh
         run: |
@@ -39,9 +39,9 @@ jobs:
           $bin = (Get-ChildItem ffmpeg_tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
           Copy-Item "$bin\ffmpeg.exe" windows/dist/ffmpeg.exe
           Copy-Item "$bin\ffplay.exe" windows/dist/ffplay.exe
-          Compress-Archive -Path windows/dist/* -DestinationPath SystemAudioRecorder_Windows.zip
+          Compress-Archive -Path windows/dist/* -DestinationPath AudioVideoRecorder_Windows.zip
       - uses: actions/upload-artifact@v4
-        with: { name: windows, path: SystemAudioRecorder_Windows.zip }
+        with: { name: windows, path: AudioVideoRecorder_Windows.zip }
 
   release:
     needs: [android, windows]
@@ -49,10 +49,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { path: out }
+      - name: Remove files with old names from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete-asset latest AudioRecorder.apk -y --repo "${{ github.repository }}" || true
+          gh release delete-asset latest SystemAudioRecorder_Windows.zip -y --repo "${{ github.repository }}" || true
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Audio Recorder (latest)
+          name: Audio Video Recorder (latest)
           files: |
-            out/android/AudioRecorder.apk
-            out/windows/SystemAudioRecorder_Windows.zip
+            out/android/AudioVideoRecorder.apk
+            out/windows/AudioVideoRecorder_Windows.zip
