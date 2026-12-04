@@ -29,15 +29,16 @@ jobs:
       - run: pip install pyaudiowpatch pyinstaller
       - name: Build exe
         working-directory: windows
-        run: pyinstaller --noconsole --onefile --name SystemAudioRecorder --collect-all pyaudiowpatch recorder_gui.py
+        run: pyinstaller --noconsole --onefile --name SystemAudioRecorder --icon panacea.ico --add-data "panacea_logo.png;." --collect-all pyaudiowpatch recorder_gui.py
       - name: Add ffmpeg and zip
         shell: pwsh
         run: |
           $ProgressPreference = 'SilentlyContinue'
           Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_tmp
-          $ff = (Get-ChildItem ffmpeg_tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName
-          Copy-Item $ff windows/dist/ffmpeg.exe
+          $bin = (Get-ChildItem ffmpeg_tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          Copy-Item "$bin\ffmpeg.exe" windows/dist/ffmpeg.exe
+          Copy-Item "$bin\ffplay.exe" windows/dist/ffplay.exe
           Compress-Archive -Path windows/dist/* -DestinationPath SystemAudioRecorder_Windows.zip
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: SystemAudioRecorder_Windows.zip }
