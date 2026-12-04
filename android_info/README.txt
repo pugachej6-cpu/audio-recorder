@@ -1,4 +1,4 @@
-AUDIO RECORDER (Android 10+): запись звука и экрана
+AUDIO VIDEO RECORDER (Android 10+): запись звука и экрана
 
 Режимы: только звук / экран + звук / только экран.
 Звук: WAV (без потерь, до 96 кГц float 32 бит), AAC .m4a, Opus .ogg.

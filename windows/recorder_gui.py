@@ -1,4 +1,4 @@
-"""System Audio Recorder (Windows): запись звука и экрана в любые форматы + конвертер любых аудио/видео файлов."""
+"""Audio Video Recorder (Windows): запись звука и экрана в любые форматы + конвертер любых аудио/видео файлов."""
 import base64
 import ctypes
 import datetime
@@ -624,12 +624,16 @@ class App:
     def __init__(self, root):
         self.root, self.rec, self.t0, self.files, self.last_path = root, None, 0, [], None
         self.ffmpeg = find_ffmpeg()
-        root.title("Panacea Universal — Recorder"); root.resizable(True, True)
+        root.title("Audio Video Recorder"); root.resizable(True, True)
         # торговая марка в левом верхнем углу
+        try:   # значок окна и панели задач
+            self.app_icon = tk.PhotoImage(file=resource_path("app_icon.png"))
+            root.iconphoto(True, self.app_icon)
+        except Exception:
+            pass
         self.logo = None
-        try:
+        try:   # торговая марка в левом верхнем углу
             self.logo = tk.PhotoImage(file=resource_path("panacea_logo.png"))
-            root.iconphoto(True, self.logo)
         except Exception:
             pass
         if self.logo:

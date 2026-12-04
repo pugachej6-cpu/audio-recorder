@@ -80,7 +80,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 (130 * resources.displayMetrics.density).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
         })
-        root.addView(TextView(this).apply { text = "Запись звука и экрана"; textSize = 20f })
+        root.addView(TextView(this).apply { text = "Audio Video Recorder"; textSize = 20f })
 
         val pick = Button(this).apply { text = "Выбрать папку для записей" }
         folderText = TextView(this).apply { text = "Папка не выбрана" }

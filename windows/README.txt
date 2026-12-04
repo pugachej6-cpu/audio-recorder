@@ -1,8 +1,8 @@
-SYSTEM AUDIO RECORDER (Windows)  -  запись звука и экрана + конвертер любых аудио/видео файлов
+AUDIO VIDEO RECORDER (Windows)  -  запись звука и экрана + конвертер любых аудио/видео файлов
 
 УСТАНОВКА
-Скачайте SystemAudioRecorder_Windows.zip из раздела Releases вашего репозитория, распакуйте и запустите
-SystemAudioRecorder.exe. Ничего ставить не нужно, работает офлайн.
+Скачайте AudioVideoRecorder_Windows.zip из раздела Releases вашего репозитория, распакуйте и запустите
+AudioVideoRecorder.exe. Ничего ставить не нужно, работает офлайн.
 (Либо соберите сами: дважды щёлкните build_exe.bat - нужен интернет один раз.)
 
 ВКЛАДКА "ЗАПИСЬ"
