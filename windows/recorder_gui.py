@@ -30,6 +30,7 @@ from av_core import (AUDIO_EXT, AUDIO_FORMATS, CONTAINER_CODECS, NATIVE_RES, NOW
                      clip_ops_trim_end, clip_ops_trim_start, convert_file, encode_audio_file, export_clips,
                      finalize_video_only, fmt_time, grab_frame_png, make_clip, mux_recording, parse_time,
                      probe_media, validate_clips)
+from ui_style import LINE, Banner, Btn, ScrollFrame, TabBar, ToggleBar, apply_style  # noqa: E402
 
 PA = {16: pyaudio.paInt16, 24: pyaudio.paInt24, 32: pyaudio.paInt32}
 SPEEDS = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"]
@@ -283,13 +284,14 @@ class Editor:
         self.info, self.clips, self.probes = None, [], {}
         self.photo, self.token, self.after_id, self.last_out = None, 0, None, None
         self.blank = tk.PhotoImage(width=1, height=1)
-        f = self.frame = ttk.Frame(parent, padding=8)
+        self.sf = ScrollFrame(parent)
+        f = self.frame = ttk.Frame(self.sf.inner, padding=8); f.pack(fill="both", expand=True)
         left = ttk.Frame(f); left.grid(row=0, column=0, sticky="n")
         right = ttk.Frame(f); right.grid(row=0, column=1, sticky="n", padx=(14, 0))
 
         # --- слева: файл, кадр, ползунок
         top = ttk.Frame(left); top.pack(fill="x")
-        ttk.Button(top, text="Открыть файл…", command=self.open_file).pack(side="left")
+        Btn(top, text="Открыть файл…", command=self.open_file).pack(side="left")
         self.fname = ttk.Label(top, text="  файл не выбран"); self.fname.pack(side="left")
         self.preview = tk.Label(left, image=self.blank, text="Откройте видео или аудио файл", compound="center",
                                 width=400, height=225, bg="#202020", fg="#cccccc")
@@ -301,25 +303,25 @@ class Editor:
         self.tlabel = ttk.Label(left, text="00:00:00.000 / 00:00:00.000"); self.tlabel.pack()
         st = ttk.Frame(left); st.pack()
         for txt, d in (("−5 с", -5), ("−1 с", -1), ("−0.1 с", -0.1), ("+0.1 с", 0.1), ("+1 с", 1), ("+5 с", 5)):
-            ttk.Button(st, text=txt, width=6, command=lambda d=d: self.step(d)).pack(side="left", padx=1)
+            Btn(st, text=txt, width=6, command=lambda d=d: self.step(d)).pack(side="left", padx=1)
 
         # --- начало / конец
         r = ttk.Frame(left); r.pack(fill="x", pady=6)
         self.e_start, self.e_end = tk.StringVar(value="00:00:00.000"), tk.StringVar(value="00:00:00.000")
         ttk.Label(r, text="Начало").grid(row=0, column=0)
         ttk.Entry(r, textvariable=self.e_start, width=13).grid(row=0, column=1, padx=3)
-        ttk.Button(r, text="[ здесь", width=8, command=lambda: self.e_start.set(fmt_time(self.pos.get()))).grid(row=0, column=2)
+        Btn(r, text="[ здесь", width=8, command=lambda: self.e_start.set(fmt_time(self.pos.get()))).grid(row=0, column=2)
         ttk.Label(r, text="Конец").grid(row=0, column=3, padx=(10, 0))
         ttk.Entry(r, textvariable=self.e_end, width=13).grid(row=0, column=4, padx=3)
-        ttk.Button(r, text="здесь ]", width=8, command=lambda: self.e_end.set(fmt_time(self.pos.get()))).grid(row=0, column=5)
+        Btn(r, text="здесь ]", width=8, command=lambda: self.e_end.set(fmt_time(self.pos.get()))).grid(row=0, column=5)
 
         b1 = ttk.Frame(left); b1.pack(fill="x")
-        ttk.Button(b1, text="＋ Добавить фрагмент (Начало–Конец)", command=self.add_clip).pack(side="left", padx=1)
-        ttk.Button(b1, text="▶ Просмотр", command=self.play).pack(side="left", padx=1)
+        Btn(b1, text="＋ Добавить фрагмент (Начало–Конец)", command=self.add_clip).pack(side="left", padx=1)
+        Btn(b1, text="▶ Просмотр", command=self.play).pack(side="left", padx=1)
         b2 = ttk.Frame(left); b2.pack(fill="x", pady=2)
-        ttk.Button(b2, text="Обрезать начало (оставить с позиции)", command=self.trim_start).pack(side="left", padx=1)
-        ttk.Button(b2, text="Обрезать конец (до позиции)", command=self.trim_end).pack(side="left", padx=1)
-        ttk.Button(left, text="✂ Вырезать середину (убрать участок Начало–Конец)", command=self.cut_middle).pack(fill="x", padx=1)
+        Btn(b2, text="Обрезать начало (оставить с позиции)", command=self.trim_start).pack(side="left", padx=1)
+        Btn(b2, text="Обрезать конец (до позиции)", command=self.trim_end).pack(side="left", padx=1)
+        Btn(left, text="✂ Вырезать середину (убрать участок Начало–Конец)", command=self.cut_middle).pack(fill="x", padx=1)
 
         # --- список фрагментов
         ttk.Label(left, text="Фрагменты в порядке склейки:").pack(anchor="w", pady=(8, 0))
@@ -334,9 +336,9 @@ class Editor:
         b3 = ttk.Frame(left); b3.pack(fill="x", pady=2)
         for txt, cmd in (("▲ Выше", lambda: self.move(-1)), ("▼ Ниже", lambda: self.move(1)),
                          ("⧉ Дублировать", self.duplicate), ("✕ Удалить", self.delete), ("Очистить всё", self.clear)):
-            ttk.Button(b3, text=txt, command=cmd).pack(side="left", padx=1)
+            Btn(b3, text=txt, command=cmd).pack(side="left", padx=1)
         b4 = ttk.Frame(left); b4.pack(fill="x")
-        ttk.Button(b4, text="Применить время Начало/Конец к выбранному", command=self.apply_times).pack(side="left", padx=1)
+        Btn(b4, text="Применить время Начало/Конец к выбранному", command=self.apply_times).pack(side="left", padx=1)
         self.total = ttk.Label(b4, text="  Итого: 00:00:00.000"); self.total.pack(side="left")
 
         # --- справа: сохранение
@@ -345,8 +347,8 @@ class Editor:
         self.panel.frame.pack(fill="x", pady=2)
         self.mmode = tk.StringVar(value="encode")
         mf = ttk.LabelFrame(right, text="Способ нарезки", padding=6); mf.pack(fill="x", pady=4)
-        ttk.Radiobutton(mf, text="Точная (перекодирование, любые форматы)", variable=self.mmode, value="encode").pack(anchor="w")
-        ttk.Radiobutton(mf, text="Быстрая (без перекодирования, без потери качества)", variable=self.mmode, value="copy").pack(anchor="w")
+        ToggleBar(mf, self.mmode, [("encode", "Точная нарезка (перекодирование)", "green"),
+                                   ("copy", "Быстрая нарезка (без перекодирования)", "orange")], per_row=1).pack(fill="x")
         ttk.Label(mf, wraplength=330, justify="left", text=(
             "Быстрая: результат в формате исходника, куски должны быть из файлов одного типа; "
             "начало видео-куска сдвигается к следующему ключевому кадру (у записей программы — раз в секунду).")).pack(anchor="w")
@@ -355,16 +357,16 @@ class Editor:
         self.out = tk.StringVar(value=os.path.join(os.path.expanduser("~"), "Videos", "Edited"))
         of = ttk.Frame(right); of.pack(fill="x", pady=4)
         ttk.Entry(of, textvariable=self.out, width=34).pack(side="left")
-        ttk.Button(of, text="Обзор…", command=lambda: self.out.set(filedialog.askdirectory() or self.out.get())).pack(side="left", padx=3)
-        self.ebtn = ttk.Button(right, text="💾 Сохранить результат", command=self.export)
+        Btn(of, text="Обзор…", command=lambda: self.out.set(filedialog.askdirectory() or self.out.get())).pack(side="left", padx=3)
+        self.ebtn = Btn(right, text="Сохранить результат", command=self.export, height=50)
         self.ebtn.pack(fill="x", ipady=6, pady=4)
         self.pb = ttk.Progressbar(right, mode="indeterminate"); self.pb.pack(fill="x")
         self.estatus = ttk.Label(right, text="", wraplength=360, justify="left"); self.estatus.pack(anchor="w", pady=4)
-        self.show_btn = ttk.Button(right, text="Показать файл в папке", command=self.show_in_folder, state="disabled")
+        self.show_btn = Btn(right, text="Показать файл в папке", command=self.show_in_folder, state="disabled")
         self.show_btn.pack(anchor="w")
         pf = ttk.Frame(right); pf.pack(fill="x", pady=(10, 0))
-        ttk.Button(pf, text="Сохранить проект…", command=self.save_project).pack(side="left", padx=1)
-        ttk.Button(pf, text="Открыть проект…", command=self.load_project).pack(side="left", padx=1)
+        Btn(pf, text="Сохранить проект…", command=self.save_project).pack(side="left", padx=1)
+        Btn(pf, text="Открыть проект…", command=self.load_project).pack(side="left", padx=1)
 
     # ---------- загрузка файла
     def open_file(self):
@@ -636,37 +638,44 @@ class App:
             self.logo = tk.PhotoImage(file=resource_path("panacea_logo.png"))
         except Exception:
             pass
-        if self.logo:
-            hdr = ttk.Frame(root); hdr.pack(fill="x", padx=10, pady=(8, 0))
-            ttk.Label(hdr, image=self.logo).pack(side="left", anchor="w")
-        nb = self.nb = ttk.Notebook(root); nb.pack(padx=8, pady=8, fill="both", expand=True)
+        apply_style(root)
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        w, h = min(1180, sw - 60), min(900, sh - 110)
+        root.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 2 - 20)}"); root.minsize(760, 480)
+        Banner(root, "Audio Video Recorder", "Запись звука и экрана   •   Нарезка видео   •   Конвертер файлов",
+               self.logo).pack(fill="x")
+        nb = self.nb = ttk.Notebook(root)
         self.build_record_tab(nb)
         self.build_screen_tab(nb)
-        self.editor = Editor(self, nb); nb.add(self.editor.frame, text="  Редактор (нарезка)  ")
+        self.editor = Editor(self, nb); nb.add(self.editor.sf, text="Редактор")
         self.build_convert_tab(nb)
+        titles = ["●  Запись", "▣  Экран", "✂  Редактор нарезки", "⇄  Конвертер"]
+        TabBar(root, nb, list(zip((nb.nametowidget(t) for t in nb.tabs()), titles))).pack(fill="x", padx=8, pady=(8, 0))
+        tk.Frame(root, height=4, bg=LINE).pack(fill="x", padx=8)
+        nb.pack(fill="both", expand=True, padx=8, pady=(0, 8))
 
     # ---- вкладка записи
     def build_record_tab(self, nb):
-        f = ttk.Frame(nb, padding=12); nb.add(f, text="  Запись  ")
+        sf = ScrollFrame(nb); nb.add(sf, text="Запись")
+        f = ttk.Frame(sf.inner, padding=12); f.pack(fill="both", expand=True)
         self.folder = tk.StringVar(value=os.path.join(os.path.expanduser("~"), "Videos", "Records"))
         ttk.Label(f, text="Папка:").grid(row=0, column=0, sticky="w")
         ttk.Entry(f, textvariable=self.folder, width=44).grid(row=0, column=1, padx=6)
-        ttk.Button(f, text="Обзор…", command=lambda: self.folder.set(
+        Btn(f, text="Обзор…", command=lambda: self.folder.set(
             filedialog.askdirectory() or self.folder.get())).grid(row=0, column=2)
 
         self.mode = tk.StringVar(value="audio")
         mf = ttk.LabelFrame(f, text="Что записывать", padding=6); mf.grid(row=1, column=0, columnspan=3, sticky="ew", pady=4)
-        ttk.Radiobutton(mf, text="Только звук", variable=self.mode, value="audio").pack(side="left", padx=6)
-        ttk.Radiobutton(mf, text="Экран + звук", variable=self.mode, value="av").pack(side="left", padx=6)
-        ttk.Radiobutton(mf, text="Только экран (без звука)", variable=self.mode, value="video").pack(side="left", padx=6)
+        ToggleBar(mf, self.mode, [("audio", "♫  Только звук", "blue"), ("av", "Экран + звук", "purple"),
+                                  ("video", "Только экран (без звука)", "red")]).pack(fill="x")
 
         self.rpanel = Panel(f, show_fps=True, show_rate=False, show_speed=True)
         self.rpanel.frame.grid(row=2, column=0, columnspan=3, sticky="ew", pady=2)
-        self.btn = ttk.Button(f, text="● Начать запись", command=self.toggle)
+        self.btn = Btn(f, text="● Начать запись", command=self.toggle, height=56)
         self.btn.grid(row=3, column=0, columnspan=3, sticky="ew", pady=8, ipady=6)
         self.status = ttk.Label(f, text="Готов. Область экрана — на вкладке «Экран».", wraplength=540)
         self.status.grid(row=4, column=0, columnspan=3, sticky="w")
-        self.edit_btn = ttk.Button(f, text="✂ Открыть последнюю запись в редакторе", state="disabled",
+        self.edit_btn = Btn(f, text="✂ Открыть последнюю запись в редакторе", state="disabled",
                                    command=self.open_last_in_editor)
         self.edit_btn.grid(row=5, column=0, columnspan=3, sticky="w", pady=4)
         if not self.ffmpeg:
@@ -674,12 +683,14 @@ class App:
 
     # ---- вкладка экрана
     def build_screen_tab(self, nb):
-        f = ttk.Frame(nb, padding=12); nb.add(f, text="  Экран  ")
+        sf = ScrollFrame(nb); nb.add(sf, text="Экран")
+        f = ttk.Frame(sf.inner, padding=12); f.pack(fill="both", expand=True)
         self.rmode = tk.StringVar(value="Весь рабочий стол (все мониторы)")
         modes = ["Весь рабочий стол (все мониторы)", "Основной монитор", "Своя область", "Отдельное окно"]
         ttk.Label(f, text="Что снимать:").grid(row=0, column=0, sticky="w")
-        cb = ttk.Combobox(f, textvariable=self.rmode, values=modes, state="readonly", width=36)
-        cb.grid(row=0, column=1, columnspan=3, sticky="w", padx=6, pady=4)
+        ToggleBar(f, self.rmode, [(modes[0], "Весь рабочий стол", "blue"), (modes[1], "Основной монитор", "purple"),
+                                  (modes[2], "Своя область", "orange"), (modes[3], "Отдельное окно", "navy")],
+                  per_row=2).grid(row=0, column=1, columnspan=3, sticky="ew", padx=6, pady=4)
 
         a = ttk.LabelFrame(f, text="Своя область (в пикселях экрана)", padding=8)
         a.grid(row=1, column=0, columnspan=4, sticky="ew", pady=6)
@@ -687,13 +698,13 @@ class App:
         for i, (lab, var) in enumerate((("X", self.rx), ("Y", self.ry), ("Ширина", self.rw), ("Высота", self.rh))):
             ttk.Label(a, text=lab).grid(row=0, column=i * 2, padx=4)
             ttk.Entry(a, textvariable=var, width=7).grid(row=0, column=i * 2 + 1, padx=2)
-        ttk.Button(a, text="Выделить мышью на экране…", command=self.pick_region).grid(
+        Btn(a, text="Выделить мышью на экране…", command=self.pick_region).grid(
             row=1, column=0, columnspan=8, sticky="ew", pady=(8, 0))
 
         w = ttk.LabelFrame(f, text="Отдельное окно", padding=8); w.grid(row=2, column=0, columnspan=4, sticky="ew", pady=6)
         self.win = tk.StringVar()
         self.win_cb = ttk.Combobox(w, textvariable=self.win, width=42); self.win_cb.grid(row=0, column=0, padx=4)
-        ttk.Button(w, text="Обновить список", command=self.refresh_windows).grid(row=0, column=1, padx=4)
+        Btn(w, text="Обновить список", command=self.refresh_windows).grid(row=0, column=1, padx=4)
 
         self.cursor = tk.BooleanVar(value=True)
         ttk.Checkbutton(f, text="Записывать курсор мыши", variable=self.cursor).grid(row=3, column=0, columnspan=4, sticky="w")
@@ -754,7 +765,7 @@ class App:
         except Exception as e:
             messagebox.showerror("Ошибка", str(e)); return
         self.rec, self.t0 = r, time.time()
-        self.btn.config(text="■ Остановить и сохранить"); self.tick()
+        self.btn.config(text="■ Остановить и сохранить", color="red"); self.tick()
 
     def tick(self):
         if self.rec:
@@ -775,7 +786,7 @@ class App:
                 res = f"Ошибка: {e}"
 
             def done():
-                self.btn.config(text="● Начать запись", state="normal"); self.status.config(text=res)
+                self.btn.config(text="● Начать запись", state="normal", color="green"); self.status.config(text=res)
                 if path:
                     self.last_path = path; self.edit_btn.config(state="normal")
             self.root.after(0, done)
@@ -783,35 +794,36 @@ class App:
 
     def open_last_in_editor(self):
         if self.last_path and os.path.exists(self.last_path):
-            self.nb.select(self.editor.frame); self.editor.load(self.last_path)
+            self.nb.select(self.editor.sf); self.editor.load(self.last_path)
 
     # ---- вкладка конвертера
     def build_convert_tab(self, nb):
-        f = ttk.Frame(nb, padding=12); nb.add(f, text="  Конвертер файлов  ")
+        sf = ScrollFrame(nb); nb.add(sf, text="Конвертер файлов")
+        f = ttk.Frame(sf.inner, padding=12); f.pack(fill="both", expand=True)
         ttk.Label(f, text="Любые аудио и видео файлы (всё, что понимает ffmpeg):").grid(row=0, column=0, columnspan=3, sticky="w")
         lf = ttk.Frame(f); lf.grid(row=1, column=0, columnspan=3, sticky="ew", pady=4)
         self.lb = tk.Listbox(lf, height=5, width=70, selectmode="extended")
         sb = ttk.Scrollbar(lf, command=self.lb.yview); self.lb.config(yscrollcommand=sb.set)
         self.lb.pack(side="left"); sb.pack(side="left", fill="y")
         bf = ttk.Frame(f); bf.grid(row=2, column=0, columnspan=3, sticky="w")
-        ttk.Button(bf, text="Добавить файлы…", command=self.add_files).pack(side="left", padx=2)
-        ttk.Button(bf, text="Убрать выбранные", command=self.remove_files).pack(side="left", padx=2)
-        ttk.Button(bf, text="Очистить", command=self.clear_files).pack(side="left", padx=2)
+        Btn(bf, text="Добавить файлы…", command=self.add_files).pack(side="left", padx=2)
+        Btn(bf, text="Убрать выбранные", command=self.remove_files).pack(side="left", padx=2)
+        Btn(bf, text="Очистить", command=self.clear_files).pack(side="left", padx=2)
 
         self.out = tk.StringVar(value=os.path.join(os.path.expanduser("~"), "Videos", "Converted"))
         ttk.Label(f, text="Сохранять в:").grid(row=3, column=0, sticky="w", pady=6)
         ttk.Entry(f, textvariable=self.out, width=44).grid(row=3, column=1, padx=6)
-        ttk.Button(f, text="Обзор…", command=lambda: self.out.set(
+        Btn(f, text="Обзор…", command=lambda: self.out.set(
             filedialog.askdirectory() or self.out.get())).grid(row=3, column=2)
 
         self.cmode = tk.StringVar(value="video")
         mf = ttk.Frame(f); mf.grid(row=4, column=0, columnspan=3, sticky="w")
-        ttk.Radiobutton(mf, text="Только звук (в т.ч. вытащить из видео)", variable=self.cmode, value="audio").pack(side="left")
-        ttk.Radiobutton(mf, text="Видео (конвертировать)", variable=self.cmode, value="video").pack(side="left", padx=12)
+        ToggleBar(mf, self.cmode, [("audio", "Только звук (вытащить из видео)", "purple"),
+                                   ("video", "Видео (конвертировать)", "blue")]).pack(fill="x")
 
         self.cpanel = Panel(f, show_fps=False, show_rate=True, show_speed=False)
         self.cpanel.frame.grid(row=5, column=0, columnspan=3, sticky="ew", pady=4)
-        self.cbtn = ttk.Button(f, text="Конвертировать", command=self.convert)
+        self.cbtn = Btn(f, text="Конвертировать", command=self.convert, height=50)
         self.cbtn.grid(row=6, column=0, columnspan=3, sticky="ew", pady=6, ipady=4)
         self.cstatus = ttk.Label(f, text="", wraplength=540); self.cstatus.grid(row=7, column=0, columnspan=3, sticky="w")
         self.log = tk.Text(f, height=5, width=70, state="disabled"); self.log.grid(row=8, column=0, columnspan=3, pady=4)
