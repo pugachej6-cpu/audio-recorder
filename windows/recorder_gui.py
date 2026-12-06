@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -30,6 +31,7 @@ from av_core import (AUDIO_EXT, AUDIO_FORMATS, CONTAINER_CODECS, NATIVE_RES, NOW
                      clip_ops_trim_end, clip_ops_trim_start, convert_file, encode_audio_file, export_clips,
                      finalize_video_only, fmt_time, grab_frame_png, make_clip, mux_recording, parse_time,
                      probe_media, validate_clips)
+import updater  # noqa: E402
 from ui_style import LINE, Banner, Btn, ScrollFrame, TabBar, ToggleBar, apply_style  # noqa: E402
 
 PA = {16: pyaudio.paInt16, 24: pyaudio.paInt24, 32: pyaudio.paInt32}
@@ -649,7 +651,8 @@ class App:
         self.build_screen_tab(nb)
         self.editor = Editor(self, nb); nb.add(self.editor.sf, text="Редактор")
         self.build_convert_tab(nb)
-        titles = ["●  Запись", "▣  Экран", "✂  Редактор нарезки", "⇄  Конвертер"]
+        self.build_settings_tab(nb)
+        titles = ["●  Запись", "▣  Экран", "✂  Редактор нарезки", "⇄  Конвертер", "⚙  Настройки"]
         TabBar(root, nb, list(zip((nb.nametowidget(t) for t in nb.tabs()), titles))).pack(fill="x", padx=8, pady=(8, 0))
         tk.Frame(root, height=4, bg=LINE).pack(fill="x", padx=8)
         nb.pack(fill="both", expand=True, padx=8, pady=(0, 8))
@@ -795,6 +798,55 @@ class App:
     def open_last_in_editor(self):
         if self.last_path and os.path.exists(self.last_path):
             self.nb.select(self.editor.sf); self.editor.load(self.last_path)
+
+    # ---- вкладка настроек: обновление программы
+    def build_settings_tab(self, nb):
+        sf = ScrollFrame(nb); nb.add(sf, text="Настройки")
+        f = ttk.Frame(sf.inner, padding=12); f.pack(fill="both", expand=True)
+        self.build_no = updater.current_build([app_dir(), getattr(sys, "_MEIPASS", app_dir())])
+        ttk.Label(f, text="Обновление программы", font=("Segoe UI", 13, "bold")).pack(anchor="w")
+        ttk.Label(f, text=f"Установленная версия: сборка {self.build_no}" if self.build_no else
+                  "Установленная версия: запуск из исходников").pack(anchor="w", pady=(4, 8))
+        ttk.Label(f, wraplength=560, justify="left", text=(
+            "Кнопка проверяет, есть ли на GitHub новая версия, скачивает её, заменяет файлы программы и запускает "
+            "её заново. Ваши настройки не затрагиваются.")).pack(anchor="w")
+        self.ubtn = Btn(f, text="Обновить приложение", command=self.do_update, height=56)
+        self.ubtn.pack(fill="x", pady=14)
+        self.upb = ttk.Progressbar(f, maximum=100); self.upb.pack(fill="x")
+        self.ustatus = ttk.Label(f, text="", wraplength=560, justify="left"); self.ustatus.pack(anchor="w", pady=8)
+
+    def _u_done(self, msg):
+        self.ubtn.config(state="normal"); self.ustatus.config(text=msg)
+
+    def do_update(self):
+        if not getattr(sys, "frozen", False):
+            messagebox.showinfo("Обновление", "Обновление работает в собранной программе (AudioVideoRecorder.exe), "
+                                "а не при запуске из исходников."); return
+        if self.rec is not None:
+            messagebox.showinfo("Обновление", "Сначала остановите запись."); return
+        self.ubtn.config(state="disabled"); self.upb.config(value=0); self.ustatus.config(text="Проверяю обновления…")
+
+        def work():
+            try:
+                r = updater.fetch_latest()
+                if r["build"] <= self.build_no:
+                    msg = f"У вас последняя версия (сборка {self.build_no})."
+                    self.root.after(0, lambda m=msg: self._u_done(m)); return
+                self.root.after(0, lambda: self.ustatus.config(text=f"Найдена сборка {r['build']}. Скачиваю…"))
+                zp = os.path.join(tempfile.gettempdir(), "AudioVideoRecorder_update.zip")
+                updater.download(r["url"], zp, lambda d, t: self.root.after(0, lambda v=(d * 100 / t if t else 0): self.upb.config(value=v)))
+                bat = updater.prepare_update(zp, app_dir())
+                self.root.after(0, lambda: self._u_ready(bat, r["build"]))
+            except Exception as e:
+                msg = f"Ошибка: {e}"
+                self.root.after(0, lambda m=msg: self._u_done(m))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _u_ready(self, bat, build):
+        self._u_done(f"Сборка {build} загружена.")
+        if messagebox.askyesno("Обновление", f"Сборка {build} загружена. Установить и перезапустить программу?"):
+            updater.launch(bat)
+            self.root.destroy()
 
     # ---- вкладка конвертера
     def build_convert_tab(self, nb):
