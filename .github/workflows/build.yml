@@ -15,8 +15,8 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v3
         with: { gradle-version: 8.7 }
-      - run: gradle assembleDebug --no-daemon
-      - run: cp app/build/outputs/apk/debug/app-debug.apk AudioVideoRecorder.apk
+      - run: gradle assembleRelease -PbuildNumber=${{ github.run_number }} --no-daemon
+      - run: cp app/build/outputs/apk/release/app-release.apk AudioVideoRecorder.apk
       - uses: actions/upload-artifact@v4
         with: { name: android, path: AudioVideoRecorder.apk }
 
@@ -27,9 +27,11 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install pyaudiowpatch pyinstaller
+      - name: Write build number
+        run: Set-Content -Path windows/build_number.txt -Value ${{ github.run_number }}
       - name: Build exe
         working-directory: windows
-        run: pyinstaller --noconsole --onefile --name AudioVideoRecorder --icon app.ico --add-data "panacea_logo.png;." --add-data "app_icon.png;." --collect-all pyaudiowpatch recorder_gui.py
+        run: pyinstaller --noconsole --onefile --name AudioVideoRecorder --icon app.ico --add-data "panacea_logo.png;." --add-data "app_icon.png;." --add-data "build_number.txt;." --collect-all pyaudiowpatch recorder_gui.py
       - name: Add ffmpeg and zip
         shell: pwsh
         run: |
@@ -58,6 +60,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
+          body: build ${{ github.run_number }}
           name: Audio Video Recorder (latest)
           files: |
             out/android/AudioVideoRecorder.apk
