@@ -49,6 +49,7 @@ object RecState {
     @Volatile var message = ""
     @Volatile var lastUri: android.net.Uri? = null
     @Volatile var lastName = ""
+    @Volatile var service = ""           // audio | screen: какой сервис сейчас пишет (нужно плитке быстрых настроек)
     fun busy() = phase != "idle"
 }
 
@@ -225,6 +226,7 @@ object Core {
         val s = FFmpegKit.executeWithArguments(args.toTypedArray())
         if (!ReturnCode.isSuccess(s.returnCode)) {
             val err = (s.output ?: "")
+            AppLog.e("ffmpeg код ${s.returnCode}: " + args.take(12).joinToString(" ") + " ...\n" + err.takeLast(1500))
             val low = err.lowercase()
             val msg = when {
                 "matches no streams" in err -> "в файле нет нужной дорожки (например, нет видео или нет звука)"

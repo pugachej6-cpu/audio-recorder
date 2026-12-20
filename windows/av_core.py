@@ -1,5 +1,6 @@
 """Ядро: форматы, разрешения, аргументы ffmpeg, захват экрана, конвертер. Без GUI и звуковых библиотек."""
 import os
+import shutil
 import subprocess
 
 # ---------- Форматы ----------
@@ -61,6 +62,15 @@ PRESETS = {
     "Максимальное": dict(bits=32, fmt="flac", abr="320k", crf=0,  fps=60, vpreset="ultrafast", container="mkv", vcodec="h264", res=NATIVE_RES),
 }
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+LOG = None  # сюда программа ставит функцию журнала: LOG("текст")
+
+
+def _log(msg):
+    if LOG:
+        try:
+            LOG(msg)
+        except Exception:
+            pass
 
 
 # ---------- Аудио ----------
@@ -147,16 +157,85 @@ def final_video_args(cfg):
 
 
 # ---------- Захват экрана ----------
+ENCODERS = {"x264": "Процессор (x264)", "nvenc": "Видеокарта NVIDIA (NVENC)",
+            "qsv": "Видеокарта Intel (Quick Sync)", "amf": "Видеокарта AMD (AMF)"}
+
+
+def hw_args(kind, crf):
+    """Аппаратное кодирование H.264 для захвата экрана: качество задаётся постоянным квантованием."""
+    q = str(min(51, max(1, int(crf))))
+    if kind == "nvenc":
+        return ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "constqp", "-qp", q, "-pix_fmt", "yuv420p"]
+    if kind == "qsv":
+        return ["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", q, "-pix_fmt", "nv12"]
+    if kind == "amf":
+        return ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", q, "-qp_p", q, "-qp_b", q,
+                "-pix_fmt", "yuv420p"]
+    raise ValueError(f"неизвестный кодировщик: {kind}")
+
+
+def detect_hw(ff):
+    """Какие кодировщики реально работают на этом компьютере (пробное кодирование нескольких кадров)."""
+    found = {"x264": True}
+    for kind, enc in (("nvenc", "h264_nvenc"), ("qsv", "h264_qsv"), ("amf", "h264_amf")):
+        try:
+            r = subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                                "color=c=black:s=256x256:r=10:d=0.4", "-frames:v", "3", "-c:v", enc, "-f", "null", "-"],
+                               capture_output=True, timeout=20, creationflags=NOWIN)
+            found[kind] = r.returncode == 0
+        except Exception:
+            found[kind] = False
+    return found
+
+
 def capture_out_args(cfg, out):
-    """Всё, что идёт после входа: масштаб + кодирование x264 (качество/скорость из настроек)."""
+    """Всё, что идёт после входа: масштаб + кодирование (процессор x264 или видеокарта)."""
+    enc = cfg.get("encoder", "x264")
+    gop = ["-g", str(max(1, int(cfg["fps"])))]
+    if enc != "x264":
+        return ["-vf", scale_filter(cfg.get("res")), *hw_args(enc, cfg["crf"]), *gop, out]
     pix = "yuv444p" if cfg["crf"] == 0 else "yuv420p"
     return ["-vf", scale_filter(cfg.get("res")), "-c:v", "libx264", "-preset", cfg["vpreset"],
-            "-crf", str(cfg["crf"]), "-g", str(max(1, int(cfg["fps"]))), "-pix_fmt", pix, out]
+            "-crf", str(cfg["crf"]), *gop, "-pix_fmt", pix, out]
+
+
+class ProgressTracker:
+    """Разбирает вывод ffmpeg -progress: сколько кадров записано и сколько пропущено."""
+
+    def __init__(self):
+        self.frames = self.drop = self.dup = 0
+        self.speed = ""
+
+    def feed(self, line):
+        if "=" not in line:
+            return
+        k, v = line.strip().split("=", 1)
+        if k in ("frame", "drop_frames", "dup_frames"):
+            try:
+                n = int(v)
+            except ValueError:
+                return
+            if k == "frame":
+                self.frames = n
+            elif k == "drop_frames":
+                self.drop = n
+            else:
+                self.dup = n
+        elif k == "speed":
+            self.speed = v
+
+    def summary(self):
+        s = f"кадров {self.frames}"
+        if self.drop:
+            s += f", пропущено {self.drop}"
+        if self.speed and self.speed != "N/A":
+            s += f", скорость {self.speed}"
+        return s
 
 
 def capture_cmd(ff, out, cfg, region):
     """region: {'mode': 'desktop'|'primary'|'area'|'window', 'x','y','w','h','title'}"""
-    cmd = [ff, "-y", "-f", "gdigrab", "-framerate", str(cfg["fps"]),
+    cmd = [ff, "-y", "-progress", "pipe:1", "-nostats", "-f", "gdigrab", "-framerate", str(cfg["fps"]),
            "-draw_mouse", "1" if cfg.get("cursor", True) else "0"]
     mode = region.get("mode", "desktop")
     if mode in ("primary", "area"):
@@ -191,11 +270,12 @@ def run_ffmpeg(cmd):
                        errors="replace", creationflags=NOWIN)
     if r.returncode != 0:
         err = r.stderr or ""
+        lines = [l for l in err.strip().splitlines() if l.strip()]
+        _log(f"ffmpeg завершился с кодом {r.returncode}: {' '.join(str(c) for c in cmd[:14])} ...\n" + "\n".join(lines[-15:]))
         if "matches no streams" in err:
             raise RuntimeError("в файле нет нужной дорожки (например, нет видео или нет звука)")
         if "No such file" in err or ("Invalid data found" in err and "Error opening input" in err):
             raise RuntimeError("файл не удалось открыть или он повреждён")
-        lines = [l for l in err.strip().splitlines() if l.strip()]
         raise RuntimeError(lines[-1] if lines else f"ffmpeg завершился с кодом {r.returncode}")
 
 
@@ -509,3 +589,84 @@ def export_clips(ff, clips, outdir, cfg, mode="encode", audio_only=False, probes
     if progress:
         progress(1, 1)
     return out
+
+
+
+# =====================================================================
+#        ЗАПИСЬ: микрофон, пауза (сегменты), разбиение на части, диск
+# =====================================================================
+def fmt_size(n):
+    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
+        if n < 1024 or unit == "ТБ":
+            return f"{n:.0f} {unit}" if unit == "Б" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def free_bytes(path):
+    p = path
+    while p and not os.path.exists(p):
+        parent = os.path.dirname(p)
+        if parent == p:
+            break
+        p = parent
+    return shutil.disk_usage(p or ".").free
+
+
+def mix_audio(ff, sys_wav, mic_wav, out_wav, sys_gain=1.0, mic_gain=1.0, bits=24, rate=48000):
+    """Смешивает звук системы и микрофон (разная частота и каналы приводятся к общей), громкость каждого отдельно."""
+    fc = (f"[0:a]aformat=channel_layouts=stereo,aresample={int(rate)},volume={sys_gain:.3f}[a0];"
+          f"[1:a]aformat=channel_layouts=stereo,aresample={int(rate)},volume={mic_gain:.3f}[a1];"
+          "[a0][a1]amix=inputs=2:duration=longest:normalize=0[m]")
+    run_ffmpeg([ff, "-y", "-i", sys_wav, "-i", mic_wav, "-filter_complex", fc, "-map", "[m]",
+                "-c:a", f"pcm_s{bits}le", out_wav])
+    return out_wav
+
+
+def concat_files(ff, files, out):
+    """Склеивает куски одинакового формата без перекодирования."""
+    if len(files) == 1:
+        os.replace(files[0], out)
+        return out
+    lst = out + ".list.txt"
+    with open(lst, "w", encoding="utf-8") as f:
+        for p in files:
+            f.write("file '" + os.path.abspath(p).replace("\\", "/").replace("'", "'\\''") + "'\n")
+    try:
+        run_ffmpeg([ff, "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", out])
+    finally:
+        if os.path.exists(lst):
+            os.remove(lst)
+    for p in files:
+        if os.path.exists(p):
+            os.remove(p)
+    return out
+
+
+def finalize_part(ff, segs, base, cfg, bits, mic_cfg=None, rate=48000):
+    """Одна часть записи = один или несколько сегментов (паузы). segs: [{'wav','mic','vid'}].
+    Склеивает сегменты, смешивает микрофон со звуком системы и сохраняет в выбранный формат. Возвращает путь."""
+    wavs = [g["wav"] for g in segs if g.get("wav") and os.path.exists(g["wav"])]
+    vids = [g["vid"] for g in segs if g.get("vid") and os.path.exists(g["vid"])]
+    mics = [g["mic"] for g in segs if g.get("mic") and os.path.exists(g["mic"])]
+    audio = None
+    if wavs:
+        audio = concat_files(ff, wavs, base + "_sys.wav")
+    if mics and mic_cfg:
+        mic = concat_files(ff, mics, base + "_mic.wav")
+        if audio:
+            mixed = mix_audio(ff, audio, mic, base + "_mix.wav", mic_cfg.get("sys_gain", 1.0),
+                              mic_cfg.get("mic_gain", 1.0), max(16, bits), rate)
+            os.remove(audio)
+            os.remove(mic)
+            audio = mixed
+        else:
+            audio = mic       # записывался только микрофон
+    video = concat_files(ff, vids, base + "_video.mkv") if vids else None
+    cfg2 = dict(cfg)
+    if audio and video:
+        return mux_recording(ff, video, audio, base, cfg2, bits)
+    if video:
+        return finalize_video_only(ff, video, base, cfg2)
+    if audio:
+        return encode_audio_file(ff, audio, base, cfg2, bits)
+    raise RuntimeError("нет записанных данных")

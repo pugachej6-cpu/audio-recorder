@@ -56,6 +56,8 @@ class ScreenRecorderService : Service() {
 
     override fun onBind(i: Intent?): IBinder? = null
 
+    override fun onCreate() { super.onCreate(); AppLog.init(this) }
+
     private fun even(x: Int) = maxOf(2, x and 1.inv())
 
     private fun hasEncoder(mime: String) = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { ci ->
@@ -90,9 +92,10 @@ class ScreenRecorderService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") { stopRecording(); return START_NOT_STICKY }
-        startForeground(2, FileIo.notification(this, "screenrec", "Идёт запись экрана"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        startForeground(2, FileIo.notification(this, "screenrec", "Идёт запись экрана", "", ScreenRecorderService::class.java), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         try { setup(intent!!) } catch (e: Exception) {
             Handler(Looper.getMainLooper()).post { Toast.makeText(this, "Не удалось начать запись: ${e.message}", Toast.LENGTH_LONG).show() }
+            AppLog.e("Не удалось начать запись экрана", e)
             RecState.message = "Ошибка: ${e.message}"; RecState.phase = "idle"
             cleanup(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
         }
@@ -257,6 +260,7 @@ class ScreenRecorderService : Service() {
                 RecState.message = "Сохранено: ${out.name}" + (if (notes.isEmpty()) "" else "\nЗамена: " + notes.joinToString("; "))
                 out.delete()
             } catch (e: Throwable) {
+                AppLog.e("Не удалось сохранить запись экрана", e)
                 RecState.message = "Ошибка: ${e.message}"
             } finally {
                 videoFile?.delete(); wavFile?.delete()

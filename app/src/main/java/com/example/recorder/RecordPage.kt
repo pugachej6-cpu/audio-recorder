@@ -22,7 +22,7 @@ class RecordPage(private val host: Host) {
     private val modeGroup = ui.toggle(
         listOf(Triple("audio", "♫  Только звук", "blue"), Triple("av", "Экран + звук", "purple"),
             Triple("video", "Только экран", "red")), onChange = { applyMode() })
-    private val panel = SettingsPanel(ui, showRate = false, showFps = true, showSpeed = true)
+    private val panel = SettingsPanel(ui, showRate = false, showFps = true, showSpeed = true, prefs = host.activity.getSharedPreferences("p", android.content.Context.MODE_PRIVATE), key = "record")
     private val regionBox = ui.vbox()
     private val regionGroup = ui.toggle(
         listOf(Triple("full", "Весь экран", "blue"), Triple("area", "Своя область", "orange")), onChange = { })
@@ -136,6 +136,8 @@ class RecordPage(private val host: Host) {
             putExtra("sw", screenDm.widthPixels); putExtra("sh", screenDm.heightPixels); putExtra("dpi", screenDm.densityDpi)
         }
         RecState.phase = "recording"; RecState.message = ""
+        RecState.service = if (mode == "audio") "audio" else "screen"
+        AppLog.i("Начата запись: режим $mode, формат ${cfg.fmt}")
         host.activity.startForegroundService(i)
     }
 

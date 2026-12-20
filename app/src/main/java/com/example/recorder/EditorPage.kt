@@ -46,7 +46,7 @@ class EditorPage(private val host: Host) {
     private val endEdit = timeEdit()
     private val listBox = ui.vbox()
     private val totalLabel = ui.text("Итого: 00:00:00.000", 14f, true)
-    private val panel = SettingsPanel(ui, showRate = false, showFps = false, showSpeed = true)
+    private val panel = SettingsPanel(ui, showRate = false, showFps = false, showSpeed = true, prefs = host.activity.getSharedPreferences("p", android.content.Context.MODE_PRIVATE), key = "editor")
     private val modeGroup = ui.toggle(
         listOf(Triple("encode", "Точная нарезка (перекодирование)", "green"),
             Triple("copy", "Быстрая нарезка (без перекодирования)", "orange")), perRow = 1)
@@ -304,7 +304,7 @@ class EditorPage(private val host: Host) {
                 val notes = if (copy) emptyList() else Core.fallbackNotes(cfg, !ao && list.any { probes[it.path]?.hasVideo == true })
                 val name = f.name; f.delete()
                 host.uiThread { busy(false, "Готово: $name" + if (notes.isEmpty()) "" else "\nЗамена: " + notes.joinToString("; ")) }
-            } catch (e: Throwable) { host.uiThread { busy(false, "Ошибка: ${e.message}") } }
+            } catch (e: Throwable) { AppLog.e("Сбой сохранения в редакторе", e); host.uiThread { busy(false, "Ошибка: ${e.message}") } }
         }.start()
     }
 

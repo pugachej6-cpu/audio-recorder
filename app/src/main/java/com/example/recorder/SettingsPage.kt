@@ -1,5 +1,8 @@
 package com.example.recorder
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -32,6 +35,21 @@ class SettingsPage(private val host: Host) {
         view.addView(status, ui.lp(MATCH, WRAP, top = 8))
         view.addView(ui.text("Если телефон пишет, что приложение не установилось из-за другой подписи, удалите старую версию один раз и установите новую.", 12f), ui.lp(MATCH, WRAP, top = 12))
         btn.setOnClickListener { onClick() }
+        view.addView(ui.section("Журнал ошибок"), ui.lp(MATCH, WRAP, top = 8))
+        view.addView(ui.text("Если что-то не работает: нажмите «Скопировать журнал» и вставьте текст в сообщение — по нему сразу видно, в чём причина.", 13f))
+        val copy = ui.button("Скопировать журнал", "blue")
+        copy.setOnClickListener {
+            (act.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                .setPrimaryClip(ClipData.newPlainText("log", AppLog.report(build())))
+            host.toast("Журнал скопирован")
+        }
+        view.addView(copy, ui.lp(MATCH, WRAP, top = 8))
+        val share = ui.button("Поделиться журналом", "white")
+        share.setOnClickListener {
+            val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, AppLog.report(build()))
+            act.startActivity(Intent.createChooser(i, "Журнал"))
+        }
+        view.addView(share, ui.lp(MATCH, WRAP, top = 6))
         refresh()
     }
 
@@ -54,7 +72,11 @@ class SettingsPage(private val host: Host) {
                 Updater.download(r, dest) { d, t ->
                     if (t > 0) host.uiThread { bar.progress = (d * 100 / t).toInt() }
                 }
-                host.uiThread { ready = dest; done("Загружено. Нажмите кнопку ещё раз или подтвердите установку."); install(dest) }
+                host.uiThread {
+                    ready = dest
+                    done("Загружено." + (if (r.notes.isNotBlank()) "\n\nЧто нового:\n${r.notes}" else ""))
+                    install(dest)
+                }
             } catch (e: Throwable) {
                 host.uiThread { done("Ошибка: ${e.message}") }
             }

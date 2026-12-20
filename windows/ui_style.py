@@ -135,7 +135,7 @@ class RoundButton(tk.Canvas):
 
 def auto_color(text):
     t = text.lower()
-    for key, col in (("остановить", "red"), ("обновить", "green"), ("начать запись", "green"), ("сохранить результат", "green"),
+    for key, col in (("остановить", "red"), ("обновить", "green"), ("ярлык", "orange"), ("пауза", "orange"), ("продолжить", "green"), ("журнал", "blue"), ("начать запись", "green"), ("сохранить результат", "green"),
                      ("конвертировать", "green"), ("добавить фрагмент", "green"), ("добавить файлы", "purple"),
                      ("открыть файл", "purple"), ("открыть последнюю", "orange"), ("выделить мышью", "orange"),
                      ("обрезать", "orange"), ("вырезать", "red"), ("удалить", "red"), ("просмотр", "blue"),
@@ -224,6 +224,25 @@ class Banner(tk.Canvas):
         self.create_text(cx, cy, text=self.title_text, font=font, fill="#FFD43B")
         self.create_text(cx, cy - 2, text=self.title_text, font=font, fill="#FFE98A")
         self.create_text(cx, h - 16, text=self.subtitle, font=(FONT, 11, "bold"), fill="#FFFFFF")
+
+
+class Header(tk.Canvas):
+    """Шапка программы: слева торговая марка Panacea Universal, рядом неоновый баннер «Audio Video Recorder»."""
+
+    def __init__(self, parent, banner, logo, bg="#07040B", height=140):
+        super().__init__(parent, height=height, highlightthickness=0, bd=0, bg=bg)
+        self.banner, self.logo, self.h = banner, logo, height
+        self.bind("<Configure>", lambda e: self.draw())
+
+    def draw(self):
+        self.delete("all")
+        w = max(self.winfo_width(), 400)
+        if self.banner:
+            bw = self.banner.width()
+            self.create_image(max(w / 2, 186 + bw / 2), self.h / 2, image=self.banner)   # по центру, но не наезжая на логотип
+        if self.logo:
+            self.create_image(16, self.h / 2, image=self.logo, anchor="w")
+        self.create_rectangle(0, self.h - 3, w, self.h, fill="#D40019", outline="")
 
 
 class ScrollFrame(ttk.Frame):

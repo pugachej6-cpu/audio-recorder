@@ -13,7 +13,7 @@ class ConverterPage(private val host: Host) {
     val view = ui.vbox()
     private val files = ArrayList<Uri>()
     private val listText = ui.text("Файлы не выбраны", 14f)
-    private val panel = SettingsPanel(ui, showRate = true, showFps = false, showSpeed = false)
+    private val panel = SettingsPanel(ui, showRate = true, showFps = false, showSpeed = false, prefs = host.activity.getSharedPreferences("p", android.content.Context.MODE_PRIVATE), key = "converter")
     private val modeGroup = ui.toggle(
         listOf(Triple("audio", "Только звук (вытащить из видео)", "purple"), Triple("video", "Видео (конвертировать)", "blue")),
         perRow = 1, onChange = { applyMode() })
@@ -81,7 +81,7 @@ class ConverterPage(private val host: Host) {
                     FileIo.saveToTree(host.activity, host.treeUri()!!, out)
                     line = "✓ $name → ${out.name}"; ok++
                     out.delete(); src.delete()
-                } catch (e: Throwable) { line = "✗ $name: ${e.message}" }
+                } catch (e: Throwable) { AppLog.e("Сбой конвертации $name", e); line = "✗ $name: ${e.message}" }
                 host.uiThread { log.text = log.text.toString() + line + "\n" }
             }
             val notes = Core.fallbackNotes(cfg, video)

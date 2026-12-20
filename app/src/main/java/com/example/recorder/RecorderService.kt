@@ -37,6 +37,8 @@ class RecorderService : Service() {
 
     override fun onBind(i: Intent?): IBinder? = null
 
+    override fun onCreate() { super.onCreate(); AppLog.init(this) }
+
     private fun buildRecord(c: AudioPlaybackCaptureConfiguration, rate: Int, float: Boolean): AudioRecord? = try {
         val enc = if (float) AudioFormat.ENCODING_PCM_FLOAT else AudioFormat.ENCODING_PCM_16BIT
         val min = AudioRecord.getMinBufferSize(rate, channelMask, enc)
@@ -50,13 +52,14 @@ class RecorderService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") { stopRecording(); return START_NOT_STICKY }
-        startForeground(1, FileIo.notification(this, "rec", "Идёт запись звука"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        startForeground(1, FileIo.notification(this, "rec", "Идёт запись звука", "", RecorderService::class.java), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         try { setup(intent!!) } catch (e: Exception) { fail(e.message ?: "ошибка") }
         return START_NOT_STICKY
     }
 
     private fun fail(msg: String) {
         Handler(Looper.getMainLooper()).post { Toast.makeText(this, "Не удалось начать запись: $msg", Toast.LENGTH_LONG).show() }
+        AppLog.e("Не удалось начать запись звука: $msg")
         RecState.message = "Ошибка: $msg"; RecState.phase = "idle"
         release(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }
@@ -137,6 +140,7 @@ class RecorderService : Service() {
                 RecState.message = "Сохранено: ${out.name}" + (if (notes.isEmpty()) "" else "\nЗамена: " + notes.joinToString("; "))
                 out.delete()
             } catch (e: Throwable) {
+                AppLog.e("Не удалось сохранить запись звука", e)
                 RecState.message = "Ошибка: ${e.message}"
             } finally {
                 wav?.delete()

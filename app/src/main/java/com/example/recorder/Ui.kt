@@ -1,6 +1,8 @@
 package com.example.recorder
 
 import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONObject
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -214,7 +216,10 @@ val RES_NAMES: List<String> get() = Core.RESOLUTIONS.keys.toList()
 private val SPEEDS = listOf("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow")
 
 /** Все настройки формата и качества, как на вкладках Windows-программы. */
-class SettingsPanel(val ui: Ui, showRate: Boolean, showFps: Boolean, showSpeed: Boolean) {
+class SettingsPanel(
+    val ui: Ui, showRate: Boolean, showFps: Boolean, showSpeed: Boolean,
+    private val prefs: SharedPreferences? = null, private val key: String = ""
+) {
     val view = ui.vbox()
     private val preset = Combo(ui, "Качество", Core.PRESETS.keys.map { it to it }, 3)
     private val fmt = Combo(ui, "Формат звука", fmtItems())
@@ -252,10 +257,36 @@ class SettingsPanel(val ui: Ui, showRate: Boolean, showFps: Boolean, showSpeed: 
         if (showSpeed) videoBox.addView(speed.view)
         view.addView(videoBox)
         view.addView(notes)
-        preset.onChange = { applyPreset() }
-        container.onChange = { codec.setItems(codecItems(container.value)); refreshNotes() }
-        for (c in listOf(fmt, codec)) c.onChange = { refreshNotes() }
+        preset.onChange = { applyPreset(); persist() }
+        container.onChange = { codec.setItems(codecItems(container.value)); refreshNotes(); persist() }
+        for (c in listOf(fmt, codec)) c.onChange = { refreshNotes(); persist() }
+        for (c in listOf(bits, abr, rate, crf, res, fps, speed)) c.onChange = { persist() }
         applyPreset()
+        restore()
+    }
+
+    private val named get() = listOf("preset" to preset, "fmt" to fmt, "bits" to bits, "abr" to abr, "rate" to rate,
+        "container" to container, "codec" to codec, "crf" to crf, "res" to res, "fps" to fps, "speed" to speed)
+
+    /** Запоминает выбранные настройки, чтобы при следующем запуске они были теми же. */
+    private fun persist() {
+        val p = prefs ?: return
+        val j = JSONObject()
+        for ((k, c) in named) j.put(k, c.value)
+        p.edit().putString("settings_$key", j.toString()).apply()
+    }
+
+    private fun restore() {
+        val p = prefs ?: return
+        val raw = p.getString("settings_$key", null) ?: return
+        try {
+            val j = JSONObject(raw)
+            preset.select(j.optString("preset", preset.value))
+            container.select(j.optString("container", container.value))
+            codec.setItems(codecItems(container.value), j.optString("codec", codec.value))
+            for ((k, c) in named) if (k != "preset" && k != "container" && k != "codec" && j.has(k)) c.select(j.getString(k))
+            refreshNotes()
+        } catch (_: Exception) { }
     }
 
     fun applyPreset() {

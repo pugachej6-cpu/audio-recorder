@@ -8,12 +8,19 @@ Windows (Python + tkinter) и Android (Kotlin).
 
 ## Структура репозитория
 - windows/ — Windows-программа: recorder_gui.py (окно), av_core.py (ядро на ffmpeg), ui_style.py (стиль),
-  updater.py (обновление), build_number.txt (номер сборки, его пишет GitHub Actions)
+  updater.py (обновление), applog.py (журнал), shortcut.py (ярлык), build_number.txt (номер сборки, его пишет GitHub Actions)
 - app/ — Android-приложение (Kotlin): Core.kt, Ui.kt, RecordPage.kt, EditorPage.kt, ConverterPage.kt,
-  SettingsPage.kt, Updater.kt, RecorderService.kt, ScreenRecorderService.kt, MainActivity.kt
+  SettingsPage.kt, Updater.kt, AppLog.kt, RecordTileService.kt, RecorderService.kt, ScreenRecorderService.kt, MainActivity.kt
 - .github/workflows/build.yml — сборка: APK и ZIP с .exe публикуются в релиз с тегом latest,
   в описании релиза написано «build N»
 - android_info/README.txt, windows/README.txt — инструкции для пользователя
+
+## Проверки
+- tests/ — автоматические проверки (нужен ffmpeg): `python tests/run_all.py`. GitHub Actions запускает их перед каждой
+  сборкой, при ошибке релиз не публикуется. Меняешь windows/av_core.py, updater.py, applog.py, shortcut.py — добавляй или
+  обновляй проверки в tests/.
+- Журнал ошибок: Windows — %APPDATA%\AudioVideoRecorder\app.log, Android — filesDir/app.log. Новые сбои пиши в журнал
+  (applog.error / AppLog.e), чтобы пользователь мог прислать его кнопкой «Скопировать журнал».
 
 ## Правила
 - Интерфейс на русском. Стиль: яркие цветные глянцевые кнопки, жёлтая активная закладка, красный баннер

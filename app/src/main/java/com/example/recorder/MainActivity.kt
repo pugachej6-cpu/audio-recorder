@@ -5,9 +5,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,13 +12,13 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 
@@ -104,31 +101,31 @@ class MainActivity : Activity(), Host {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        AppLog.init(this); AppLog.i("Запуск приложения")
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         tree = getSharedPreferences("p", Context.MODE_PRIVATE).getString("tree", null)?.let { Uri.parse(it) }
             ?.takeIf { u -> contentResolver.persistedUriPermissions.any { it.uri == u } }
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFFE4F2FB.toInt()) }
 
-        // красный баннер: логотип Panacea Universal слева, золотой заголовок
-        val banner = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xFFF5202F.toInt(), 0xFFB00014.toInt()))
+        // шапка: слева торговая марка Panacea Universal, ниже неоновый баннер «Audio Video Recorder» на всю ширину
+        val head = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF07040B.toInt()) }
+        val strip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(2))
         }
-        banner.addView(ImageView(this).apply {
-            setImageResource(R.drawable.panacea_logo); adjustViewBounds = true
+        strip.addView(ImageView(this).apply {
+            setImageResource(R.drawable.panacea_logo)
+            adjustViewBounds = true
             scaleType = ImageView.ScaleType.FIT_START
-        }, ui.lp(ui.dp(110), WRAP))
-        banner.addView(TextView(this).apply {
-            text = "Audio Video Recorder"; textSize = 25f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
-            setTextColor(0xFFFFD43B.toInt()); setShadowLayer(8f, 3f, 3f, 0xFF6B3A00.toInt())
-        }, ui.lp(MATCH, WRAP))
-        banner.addView(TextView(this).apply {
-            text = "Запись звука и экрана  •  Нарезка видео  •  Конвертер"; textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
-        }, ui.lp(MATCH, WRAP))
-        root.addView(banner, LinearLayout.LayoutParams(MATCH, WRAP))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(44)))
+        head.addView(strip, LinearLayout.LayoutParams(MATCH, WRAP))
+        head.addView(ImageView(this).apply {
+            setImageResource(R.drawable.header_banner)
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }, LinearLayout.LayoutParams(MATCH, WRAP))
+        root.addView(head, LinearLayout.LayoutParams(MATCH, WRAP))
 
         // большие закладки
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(ui.dp(6), ui.dp(8), ui.dp(6), ui.dp(4)) }

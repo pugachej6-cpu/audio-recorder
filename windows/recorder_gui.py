@@ -1,6 +1,7 @@
 """Audio Video Recorder (Windows): запись звука и экрана в любые форматы + конвертер любых аудио/видео файлов."""
 import base64
 import ctypes
+from ctypes import wintypes
 import datetime
 import json
 import os
@@ -30,10 +31,19 @@ from av_core import (AUDIO_EXT, AUDIO_FORMATS, CONTAINER_CODECS, NATIVE_RES, NOW
                      RESOLUTIONS, VIDEO_CONTAINERS, VIDEO_EXT, capture_cmd, clip_ops_cut_middle,
                      clip_ops_trim_end, clip_ops_trim_start, convert_file, encode_audio_file, export_clips,
                      finalize_video_only, fmt_time, grab_frame_png, make_clip, mux_recording, parse_time,
-                     probe_media, validate_clips)
+                     probe_media, validate_clips, ENCODERS, ProgressTracker, detect_hw, finalize_part,
+                     free_bytes, fmt_size)
+import applog  # noqa: E402
+import av_core  # noqa: E402
+import header_art  # noqa: E402
+import shortcut  # noqa: E402
 import updater  # noqa: E402
-from ui_style import LINE, Banner, Btn, ScrollFrame, TabBar, ToggleBar, apply_style  # noqa: E402
+from ui_style import LINE, Banner, Btn, Header, ScrollFrame, TabBar, ToggleBar, apply_style  # noqa: E402
 
+SPLITS = {"Не разбивать": None, "Каждые 5 минут": ("time", 300), "Каждые 10 минут": ("time", 600),
+          "Каждые 30 минут": ("time", 1800), "Каждый час": ("time", 3600), "Каждый 1 ГБ": ("size", 1 << 30),
+          "Каждые 2 ГБ": ("size", 2 << 30), "Каждые 4 ГБ (для FAT32)": ("size", 4 << 30)}
+COUNTDOWNS = {"Без отсчёта": 0, "3 секунды": 3, "5 секунд": 5, "10 секунд": 10}
 PA = {16: pyaudio.paInt16, 24: pyaudio.paInt24, 32: pyaudio.paInt32}
 SPEEDS = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"]
 
@@ -59,6 +69,55 @@ def find_tool(name):
 
 
 MEDIA_TYPES = [("Аудио и видео", tuple(f"*.{e}" for e in AUDIO_EXT + VIDEO_EXT)), ("Все файлы", "*.*")]
+
+
+def list_mics():
+    """Микрофоны (WASAPI): [(номер устройства, название)], основной - первым."""
+    p = pyaudio.PyAudio()
+    out = []
+    try:
+        wi = p.get_host_api_info_by_type(pyaudio.paWASAPI)["index"]
+        try:
+            default = p.get_default_input_device_info()["index"]
+        except Exception:
+            default = -1
+        for i in range(p.get_device_count()):
+            d = p.get_device_info_by_index(i)
+            if d["hostApi"] == wi and d["maxInputChannels"] > 0 and not d.get("isLoopbackDevice"):
+                out.append((i, d["name"]))
+        out.sort(key=lambda t: t[0] != default)
+    finally:
+        p.terminate()
+    return out
+
+
+class Hotkeys(threading.Thread):
+    """Глобальные горячие клавиши Windows (работают, даже когда окно программы свёрнуто)."""
+
+    def __init__(self, handlers):          # handlers: [(модификаторы, код клавиши, функция)]
+        super().__init__(daemon=True)
+        self.handlers, self.tid = handlers, None
+
+    def run(self):
+        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+        self.tid = k.GetCurrentThreadId()
+        ids = {}
+        for i, (mod, vk, fn) in enumerate(self.handlers, 1):
+            if u.RegisterHotKey(None, i, mod, vk):
+                ids[i] = fn
+        msg = wintypes.MSG()
+        while u.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            if msg.message == 0x0312 and msg.wParam in ids:
+                try:
+                    ids[msg.wParam]()
+                except Exception:
+                    pass
+        for i in ids:
+            u.UnregisterHotKey(None, i)
+
+    def stop(self):
+        if self.tid:
+            ctypes.windll.user32.PostThreadMessageW(self.tid, 0x0012, 0, 0)
 
 
 def find_loopback(p):
@@ -139,78 +198,232 @@ def select_region(root):
 
 # ------------------------------------------------------------------ запись
 class Recorder:
+    """Запись частями. Часть = один или несколько сегментов (между паузами). Сегмент = звук программ + микрофон + экран."""
+
     def start(self, out_dir, cfg, ffmpeg, region):
         os.makedirs(out_dir, exist_ok=True)
-        stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        self.base = os.path.join(out_dir, f"rec_{stamp}")
-        self.wav, self.vid = self.base + ".wav", self.base + "_video.mkv"
-        self.cfg, self.ffmpeg = cfg, ffmpeg
+        self.out_dir, self.cfg, self.ffmpeg, self.region = out_dir, cfg, ffmpeg, region
+        self.stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         mode = cfg["mode"]
         self.has_audio, self.has_video = mode in ("audio", "av"), mode in ("av", "video")
-        self.bits, self.info = 0, ""
-        self.ff = self.stream = self.wf = self.p = None
-
-        if self.has_video:
-            env = dict(os.environ, __COMPAT_LAYER="HIGHDPIAWARE")
-            self.ff = subprocess.Popen(capture_cmd(ffmpeg, self.vid, cfg, region),
-                                       stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, creationflags=NOWIN, env=env)
-            # ждём первый кадр (файл появляется при первом кадре) - так звук и видео стартуют синхронно
-            t0 = time.time()
-            while not os.path.exists(self.vid) and time.time() - t0 < 6:
-                if self.ff.poll() is not None:
-                    raise RuntimeError("Не удалось начать запись экрана (проверьте выбранную область/окно)")
-                time.sleep(0.05)
-            self.info = "экран"
+        self.mic_on = bool(cfg.get("mic")) and self.has_audio and bool(ffmpeg)
+        self.bits, self.info, self.rate = 0, "", 48000
+        self.parts, self.paused, self.busy, self.error = [[]], False, False, ""
+        self.seg, self._n, self.active_before, self.part_active, self.seg_t0 = None, 0, 0.0, 0.0, 0.0
+        self.tot_frames = self.tot_drop = 0
+        self.cur_stats = ProgressTracker()
+        self.p = self.dev = None
         if self.has_audio:
-            try:
-                self._open_audio(cfg)
-            except Exception:
-                if self.ff:
-                    self.ff.kill()
-                raise
+            self.p = pyaudio.PyAudio()
+            self.dev = find_loopback(self.p)
+            self.rate, self.ch = int(self.dev["defaultSampleRate"]), self.dev["maxInputChannels"]
+            self.info = f"{self.dev['name']} | {self.rate} Гц"
+        if self.has_video:
+            self.info = "экран" + (" + " + self.info if self.info else "")
+        if self.mic_on:
+            self.info += " + микрофон"
+        try:
+            self._begin_segment()
+        except Exception:
+            if self.p:
+                self.p.terminate()
+            raise
 
-    def _open_audio(self, cfg):
-        self.p = pyaudio.PyAudio()
-        dev = find_loopback(self.p)
-        rate, ch = int(dev["defaultSampleRate"]), dev["maxInputChannels"]
-        self.info = (self.info + " + " if self.info else "") + f"{dev['name']} | {rate} Гц"
-        last = None
-        for b in [x for x in (32, 24, 16) if x <= cfg["bits"]]:
-            wf = wave.open(self.wav, "wb")
-            wf.setnchannels(ch); wf.setsampwidth(b // 8); wf.setframerate(rate)
+    # ---------- сегменты
+    def _begin_segment(self):
+        n = self._n
+        self._n += 1
+        base = os.path.join(self.out_dir, f"rec_{self.stamp}_s{n:02d}")
+        seg = dict(wav=None, mic=None, vid=None, ff=None, reader=None, streams=[], wfs=[], stats=ProgressTracker())
+        try:
+            if self.has_video:
+                seg["vid"] = base + "_video.mkv"
+                env = dict(os.environ, __COMPAT_LAYER="HIGHDPIAWARE")
+                seg["ff"] = subprocess.Popen(capture_cmd(self.ffmpeg, seg["vid"], self.cfg, self.region),
+                                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                             creationflags=NOWIN, env=env, text=True, encoding="utf-8", errors="replace")
+
+                def read(proc=seg["ff"], st=seg["stats"]):
+                    for line in proc.stdout:
+                        st.feed(line)
+                seg["reader"] = threading.Thread(target=read, daemon=True)
+                seg["reader"].start()
+                t0 = time.time()               # файл появляется при первом кадре: звук и видео стартуют синхронно
+                while not os.path.exists(seg["vid"]) and time.time() - t0 < 6:
+                    if seg["ff"].poll() is not None:
+                        raise RuntimeError("Не удалось начать запись экрана (проверьте область/окно и кодировщик)")
+                    time.sleep(0.05)
+            if self.has_audio:
+                seg["wav"] = base + ".wav"
+                self._open_loopback(seg)
+                if self.mic_on:
+                    seg["mic"] = base + "_mic.wav"
+                    self._open_mic(seg)
+        except Exception:
+            self._abort(seg)
+            raise
+        self.seg, self.cur_stats, self.seg_t0 = seg, seg["stats"], time.time()
+
+    def _abort(self, seg):
+        for st in seg["streams"]:
+            try:
+                st.stop_stream(); st.close()
+            except Exception:
+                pass
+        for wf in seg["wfs"]:
+            try:
+                wf.close()
+            except Exception:
+                pass
+        if seg["ff"]:
+            try:
+                seg["ff"].kill()
+            except Exception:
+                pass
+
+    def _open_loopback(self, seg):
+        ch, last = self.ch, None
+        for b in ([self.bits] if self.bits else [x for x in (32, 24, 16) if x <= self.cfg["bits"]]):
+            wf = wave.open(seg["wav"], "wb")
+            wf.setnchannels(ch); wf.setsampwidth(b // 8); wf.setframerate(self.rate)
 
             def cb(data, n, t, s, wf=wf):
                 wf.writeframes(data)
                 return (data, pyaudio.paContinue)
             try:
-                self.stream = self.p.open(format=PA[b], channels=ch, rate=rate, frames_per_buffer=1024,
-                                          input=True, input_device_index=dev["index"], stream_callback=cb)
-                self.wf, self.bits = wf, b
+                st = self.p.open(format=PA[b], channels=ch, rate=self.rate, frames_per_buffer=1024, input=True,
+                                 input_device_index=self.dev["index"], stream_callback=cb)
+                seg["streams"].append(st); seg["wfs"].append(wf); self.bits = b
                 return
             except Exception as e:
                 last = e; wf.close()
         raise RuntimeError(f"Не удалось открыть звук: {last}")
 
-    def stop(self):
-        if self.stream:
-            self.stream.stop_stream(); self.stream.close(); self.wf.close(); self.p.terminate()
-        if self.ff:
-            try:
-                self.ff.communicate(input=b"q", timeout=30)
-            except Exception:
-                self.ff.kill()
-        c = self.cfg
-        if not self.ffmpeg:
-            return self.wav
+    def _open_mic(self, seg):
+        idx = self.cfg.get("mic_index")
         try:
-            if self.has_video and self.has_audio:
-                return mux_recording(self.ffmpeg, self.vid, self.wav, self.base, c, self.bits)
-            if self.has_video:
-                return finalize_video_only(self.ffmpeg, self.vid, self.base, c)
-            return encode_audio_file(self.ffmpeg, self.wav, self.base, c, self.bits)
+            d = self.p.get_device_info_by_index(idx) if idx is not None else self.p.get_default_input_device_info()
+            rate, ch = int(d["defaultSampleRate"]), max(1, min(2, int(d["maxInputChannels"])))
+            wf = wave.open(seg["mic"], "wb")
+            wf.setnchannels(ch); wf.setsampwidth(2); wf.setframerate(rate)
+
+            def cb(data, n, t, s, wf=wf):
+                wf.writeframes(data)
+                return (data, pyaudio.paContinue)
+            st = self.p.open(format=pyaudio.paInt16, channels=ch, rate=rate, frames_per_buffer=1024, input=True,
+                             input_device_index=d["index"], stream_callback=cb)
+            seg["streams"].append(st); seg["wfs"].append(wf)
         except Exception as e:
-            raise RuntimeError(f"{e}. Исходные файлы сохранены: {self.base}*")
+            raise RuntimeError(f"Не удалось открыть микрофон: {e}")
+
+    def _end_segment(self):
+        seg, self.seg = self.seg, None
+        if not seg:
+            return
+        dt = time.time() - self.seg_t0
+        self.active_before += dt
+        self.part_active += dt
+        for st in seg["streams"]:
+            try:
+                st.stop_stream(); st.close()
+            except Exception:
+                pass
+        for wf in seg["wfs"]:
+            try:
+                wf.close()
+            except Exception:
+                pass
+        if seg["ff"]:
+            try:
+                seg["ff"].stdin.write("q"); seg["ff"].stdin.flush(); seg["ff"].stdin.close()
+                seg["ff"].wait(timeout=30)
+            except Exception:
+                seg["ff"].kill()
+            if seg["reader"]:
+                seg["reader"].join(timeout=5)
+        self.tot_frames += seg["stats"].frames
+        self.tot_drop += seg["stats"].drop
+        self.parts[-1].append(dict(wav=seg["wav"], mic=seg["mic"], vid=seg["vid"]))
+
+    # ---------- управление (фоновые операции: ждать остановки ffmpeg придётся до секунды-двух)
+    def _op(self, fn):
+        if self.busy:
+            return False
+        self.busy = True
+
+        def run():
+            try:
+                fn()
+            except Exception as e:
+                self.error = str(e)
+                applog.exception("Сбой при управлении записью", e)
+            finally:
+                self.busy = False
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def pause(self):
+        def go():
+            self._end_segment(); self.paused = True
+        return self._op(go) if not self.paused else False
+
+    def resume(self):
+        def go():
+            self._begin_segment(); self.paused = False
+        return self._op(go) if self.paused else False
+
+    def rotate(self):
+        """Автоматическое разбиение: закрыть текущую часть и сразу начать следующую."""
+        def go():
+            self._end_segment(); self.parts.append([]); self.part_active = 0.0; self._begin_segment()
+        return self._op(go) if not self.paused else False
+
+    # ---------- сведения для окна
+    def elapsed(self):
+        return self.active_before + (time.time() - self.seg_t0 if self.seg else 0)
+
+    def part_seconds(self):
+        return self.part_active + (time.time() - self.seg_t0 if self.seg else 0)
+
+    def part_size(self):
+        files = [f for g in self.parts[-1] for f in (g["wav"], g["mic"], g["vid"])]
+        if self.seg:
+            files += [self.seg["wav"], self.seg["mic"], self.seg["vid"]]
+        return sum(os.path.getsize(f) for f in files if f and os.path.exists(f))
+
+    def stats_text(self):
+        t = ProgressTracker()
+        t.frames, t.drop, t.speed = self.tot_frames + self.cur_stats.frames, self.tot_drop + self.cur_stats.drop, self.cur_stats.speed
+        return t.summary()
+
+    # ---------- завершение
+    def stop(self):
+        while self.busy:
+            time.sleep(0.1)
+        if self.seg:
+            self._end_segment()
+        if self.p:
+            self.p.terminate()
+        self.paused = False
+        if not self.ffmpeg:                                   # без ffmpeg доступен только один WAV
+            segs = [g for part in self.parts for g in part if g.get("wav")]
+            if not segs:
+                raise RuntimeError("нет записанных данных")
+            out = os.path.join(self.out_dir, f"rec_{self.stamp}.wav")
+            os.replace(segs[0]["wav"], out)
+            return [out]
+        outs, parts = [], [x for x in self.parts if x]
+        mic_cfg = dict(sys_gain=self.cfg.get("sys_gain", 100) / 100.0, mic_gain=self.cfg.get("mic_gain", 100) / 100.0) if self.mic_on else None
+        for i, segs in enumerate(parts, 1):
+            base = os.path.join(self.out_dir, f"rec_{self.stamp}" + (f"_part{i}" if len(parts) > 1 else ""))
+            try:
+                outs.append(finalize_part(self.ffmpeg, segs, base, self.cfg, self.bits or 16, mic_cfg, self.rate))
+            except Exception as e:
+                applog.exception("Не удалось сохранить запись", e)
+                raise RuntimeError(f"{e}. Исходные файлы остались в папке {self.out_dir} (rec_{self.stamp}_s*)")
+        if not outs:
+            raise RuntimeError("нет записанных данных")
+        return outs
 
 
 # ------------------------------------------------------------------ панель настроек
@@ -628,6 +841,12 @@ class App:
     def __init__(self, root):
         self.root, self.rec, self.t0, self.files, self.last_path = root, None, 0, [], None
         self.ffmpeg = find_ffmpeg()
+        self.counting, self.hk, self.notice = False, None, ""
+        try:
+            applog.init(); applog.install_hooks(root); av_core.LOG = applog.error
+            applog.info("Запуск программы")
+        except Exception:
+            pass
         root.title("Audio Video Recorder"); root.resizable(True, True)
         # торговая марка в левом верхнем углу
         try:   # значок окна и панели задач
@@ -644,8 +863,14 @@ class App:
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         w, h = min(1180, sw - 60), min(900, sh - 110)
         root.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 2 - 20)}"); root.minsize(760, 480)
-        Banner(root, "Audio Video Recorder", "Запись звука и экрана   •   Нарезка видео   •   Конвертер файлов",
-               self.logo).pack(fill="x")
+        try:     # шапка: торговая марка слева + неоновый баннер
+            self.banner_img = tk.PhotoImage(data=header_art.BANNER_B64)
+            self.logo_big = tk.PhotoImage(data=header_art.LOGO_B64)
+            Header(root, self.banner_img, self.logo_big, bg=header_art.BG).pack(fill="x")
+        except Exception as e:
+            applog.exception("Не удалось показать шапку", e)
+            Banner(root, "Audio Video Recorder", "Запись звука и экрана   •   Нарезка видео   •   Конвертер файлов",
+                   self.logo).pack(fill="x")
         nb = self.nb = ttk.Notebook(root)
         self.build_record_tab(nb)
         self.build_screen_tab(nb)
@@ -656,6 +881,16 @@ class App:
         TabBar(root, nb, list(zip((nb.nametowidget(t) for t in nb.tabs()), titles))).pack(fill="x", padx=8, pady=(8, 0))
         tk.Frame(root, height=4, bg=LINE).pack(fill="x", padx=8)
         nb.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        root.after(1200, self.first_run_prompt)
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        if sys.platform == "win32":
+            try:
+                self.hk = Hotkeys([(0x3, 0x52, lambda: root.after(0, self.toggle)),
+                                   (0x3, 0x50, lambda: root.after(0, self.toggle_pause))])   # Ctrl+Alt+R, Ctrl+Alt+P
+                self.hk.start()
+            except Exception as e:
+                applog.exception("Горячие клавиши недоступны", e)
+        self.detect_encoders()
 
     # ---- вкладка записи
     def build_record_tab(self, nb):
@@ -674,15 +909,53 @@ class App:
 
         self.rpanel = Panel(f, show_fps=True, show_rate=False, show_speed=True)
         self.rpanel.frame.grid(row=2, column=0, columnspan=3, sticky="ew", pady=2)
+
+        mic = ttk.LabelFrame(f, text="Микрофон", padding=8)
+        mic.grid(row=3, column=0, columnspan=3, sticky="ew", pady=4)
+        self.mic_on = tk.BooleanVar(value=False)
+        ttk.Checkbutton(mic, text="Записывать микрофон вместе со звуком программ", variable=self.mic_on).grid(
+            row=0, column=0, columnspan=3, sticky="w")
+        try:
+            self.mics = list_mics()
+        except Exception as e:
+            applog.exception("Не удалось получить список микрофонов", e); self.mics = []
+        names = [n for _, n in self.mics] or ["микрофон не найден"]
+        self.mic_var = tk.StringVar(value=names[0])
+        ttk.Combobox(mic, textvariable=self.mic_var, values=names, state="readonly", width=48).grid(
+            row=1, column=0, columnspan=3, sticky="w", pady=4)
+        self.sys_gain, self.mic_gain = tk.DoubleVar(value=100), tk.DoubleVar(value=100)
+        for r_, (lab, var) in enumerate((("Громкость звука программ", self.sys_gain), ("Громкость микрофона", self.mic_gain)), 2):
+            ttk.Label(mic, text=lab).grid(row=r_, column=0, sticky="w")
+            ttk.Scale(mic, from_=0, to=200, variable=var, length=240).grid(row=r_, column=1, padx=8, pady=2)
+            val = ttk.Label(mic, text="100%", width=6); val.grid(row=r_, column=2)
+            var.trace_add("write", lambda *_, v=var, l=val: l.config(text=f"{int(v.get())}%"))
+
+        ex = ttk.LabelFrame(f, text="Дополнительно", padding=8)
+        ex.grid(row=4, column=0, columnspan=3, sticky="ew", pady=4)
+        self.enc_var, self.split_var, self.cd_var = tk.StringVar(value=ENCODERS["x264"]), tk.StringVar(value="Не разбивать"), tk.StringVar(value="3 секунды")
+        ttk.Label(ex, text="Кодировщик видео").grid(row=0, column=0, sticky="w")
+        self.enc_cb = ttk.Combobox(ex, textvariable=self.enc_var, values=[ENCODERS["x264"]], state="readonly", width=34)
+        self.enc_cb.grid(row=0, column=1, padx=8, pady=2)
+        ttk.Label(ex, text="Разбивать на части").grid(row=1, column=0, sticky="w")
+        ttk.Combobox(ex, textvariable=self.split_var, values=list(SPLITS), state="readonly", width=34).grid(row=1, column=1, padx=8, pady=2)
+        ttk.Label(ex, text="Отсчёт перед началом").grid(row=2, column=0, sticky="w")
+        ttk.Combobox(ex, textvariable=self.cd_var, values=list(COUNTDOWNS), state="readonly", width=34).grid(row=2, column=1, padx=8, pady=2)
+        ttk.Label(ex, wraplength=520, justify="left", text="Горячие клавиши (работают и при свёрнутом окне): "
+                  "Ctrl+Alt+R — начать/остановить запись, Ctrl+Alt+P — пауза/продолжить.").grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
         self.btn = Btn(f, text="● Начать запись", command=self.toggle, height=56)
-        self.btn.grid(row=3, column=0, columnspan=3, sticky="ew", pady=8, ipady=6)
+        self.btn.grid(row=5, column=0, columnspan=2, sticky="ew", pady=8, padx=(0, 4))
+        self.pbtn = Btn(f, text="⏸ Пауза", command=self.toggle_pause, height=56, state="disabled")
+        self.pbtn.grid(row=5, column=2, sticky="ew", pady=8)
         self.status = ttk.Label(f, text="Готов. Область экрана — на вкладке «Экран».", wraplength=540)
-        self.status.grid(row=4, column=0, columnspan=3, sticky="w")
+        self.status.grid(row=6, column=0, columnspan=3, sticky="w")
         self.edit_btn = Btn(f, text="✂ Открыть последнюю запись в редакторе", state="disabled",
-                                   command=self.open_last_in_editor)
-        self.edit_btn.grid(row=5, column=0, columnspan=3, sticky="w", pady=4)
+                            command=self.open_last_in_editor)
+        self.edit_btn.grid(row=7, column=0, columnspan=3, sticky="w", pady=4)
         if not self.ffmpeg:
             self.status.config(text="ffmpeg.exe не найден: доступна только запись звука в WAV")
+        self.mic_idx = lambda: next((i for i, n in self.mics if n == self.mic_var.get()), None)
 
     # ---- вкладка экрана
     def build_screen_tab(self, nb):
@@ -749,8 +1022,34 @@ class App:
         return dict(mode="desktop")
 
     # ---- запись
+    def enc_key(self):
+        return next((k for k, v in ENCODERS.items() if v == self.enc_var.get()), "x264")
+
+    def detect_encoders(self):
+        """Какие видеокарты умеют кодировать видео: проверяется в фоне, список в «Дополнительно» обновится сам."""
+        if not self.ffmpeg:
+            return
+
+        def work():
+            try:
+                found = detect_hw(self.ffmpeg)
+                applog.info(f"Доступные кодировщики: {found}")
+                vals = [ENCODERS[k] for k in ENCODERS if found.get(k)]
+                self.root.after(0, lambda: self.enc_cb.config(values=vals))
+            except Exception as e:
+                applog.exception("Не удалось проверить кодировщики", e)
+        threading.Thread(target=work, daemon=True).start()
+
     def toggle(self):
+        if self.counting:
+            return
         self.begin() if self.rec is None else self.end()
+
+    def toggle_pause(self):
+        r = self.rec
+        if not r or r.busy:
+            return
+        r.resume() if r.paused else r.pause()
 
     def begin(self):
         try:
@@ -758,42 +1057,110 @@ class App:
             cfg["mode"] = self.mode.get()
             cfg["cursor"] = self.cursor.get()
             cfg["av_offset_ms"] = float(self.offset.get() or 0)
+            cfg["encoder"] = self.enc_key()
+            cfg["mic"] = bool(self.mic_on.get()) and cfg["mode"] != "video"
+            cfg["mic_index"], cfg["sys_gain"], cfg["mic_gain"] = self.mic_idx(), self.sys_gain.get(), self.mic_gain.get()
             region = self.get_region()
-            if not self.ffmpeg and (cfg["mode"] != "audio" or cfg["fmt"] != "wav"):
-                messagebox.showwarning("ffmpeg", "Без ffmpeg.exe возможна только запись звука в WAV.")
+            if not self.ffmpeg and (cfg["mode"] != "audio" or cfg["fmt"] != "wav" or cfg["mic"]):
+                messagebox.showwarning("ffmpeg", "Без ffmpeg.exe возможна только запись звука в WAV (без микрофона).")
                 if cfg["mode"] != "audio":
                     return
-                cfg["fmt"] = "wav"; self.rpanel.v["fmt"].set("wav")
-            r = Recorder(); r.start(self.folder.get(), cfg, self.ffmpeg, region)
+                cfg["fmt"], cfg["mic"] = "wav", False; self.rpanel.v["fmt"].set("wav")
+            if cfg["mic"] and not self.mics:
+                raise ValueError("Микрофон не найден. Подключите его или отключите галочку «Записывать микрофон».")
+            free = free_bytes(self.folder.get())
+            if free < 1 << 30 and not messagebox.askyesno("Мало места", f"На диске свободно только {fmt_size(free)}. Всё равно начать запись?"):
+                return
         except Exception as e:
             messagebox.showerror("Ошибка", str(e)); return
+        self.counting = True
+        self.btn.config(state="disabled")
+        self.countdown(COUNTDOWNS.get(self.cd_var.get(), 0), lambda: self._begin_now(cfg, region))
+
+    def countdown(self, n, then):
+        if n <= 0:
+            self.counting = False; then(); return
+        w = tk.Toplevel(self.root)
+        w.overrideredirect(True); w.attributes("-topmost", True)
+        lab = tk.Label(w, font=("Segoe UI", 72, "bold"), fg="#FFD43B", bg="#B00014", padx=44, pady=8)
+        lab.pack()
+        w.geometry(f"+{self.root.winfo_screenwidth() // 2 - 90}+60")
+
+        def step(k):
+            if k <= 0:
+                w.destroy(); self.counting = False; then(); return
+            lab.config(text=str(k)); self.root.after(1000, lambda: step(k - 1))
+        step(n)
+
+    def _begin_now(self, cfg, region):
+        try:
+            r = Recorder(); r.start(self.folder.get(), cfg, self.ffmpeg, region)
+            applog.info(f"Начата запись: режим {cfg['mode']}, формат {cfg['fmt']}, кодировщик {cfg['encoder']}, микрофон {cfg['mic']}")
+        except Exception as e:
+            applog.exception("Не удалось начать запись", e)
+            self.btn.config(state="normal"); messagebox.showerror("Ошибка", str(e)); return
         self.rec, self.t0 = r, time.time()
-        self.btn.config(text="■ Остановить и сохранить", color="red"); self.tick()
+        self.btn.config(text="■ Остановить и сохранить", color="red", state="normal")
+        self.pbtn.config(state="normal"); self.tick()
 
     def tick(self):
-        if self.rec:
-            s = int(time.time() - self.t0)
-            bits = f" | {self.rec.bits} бит" if self.rec.bits else ""
-            self.status.config(text=f"Запись {s // 60:02d}:{s % 60:02d} | {self.rec.info}{bits}")
-            self.root.after(500, self.tick)
+        r = self.rec
+        if not r:
+            return
+        if r.error:
+            self.notice = f"Запись остановлена из-за ошибки: {r.error}"; self.end(); return
+        s = int(r.elapsed())
+        txt = f"{'ПАУЗА' if r.paused else 'Запись'} {s // 60:02d}:{s % 60:02d} | {r.info}" + (f" | {r.bits} бит" if r.bits else "")
+        if r.has_video:
+            txt += " | " + r.stats_text()
+        self.status.config(text=txt)
+        self.pbtn.config(text="▶ Продолжить" if r.paused else "⏸ Пауза", color="green" if r.paused else "orange",
+                         state="disabled" if r.busy else "normal")
+        free = free_bytes(r.out_dir)
+        if free < 300 << 20:
+            self.notice = f"Запись остановлена: на диске осталось мало места ({fmt_size(free)})."; self.end(); return
+        rule = SPLITS.get(self.split_var.get())
+        if rule and not r.paused and not r.busy:
+            kind, lim = rule
+            if (kind == "time" and r.part_seconds() >= lim) or (kind == "size" and r.part_size() >= lim):
+                r.rotate()
+        self.root.after(500, self.tick)
 
     def end(self):
         r, self.rec = self.rec, None
-        self.btn.config(state="disabled"); self.status.config(text="Сохранение… (может занять время)")
+        self.btn.config(state="disabled"); self.pbtn.config(state="disabled", text="⏸ Пауза", color="orange")
+        self.status.config(text="Сохранение… (может занять время)")
+        notice, self.notice = self.notice, ""
 
         def work():
-            path = None
+            paths = []
             try:
-                path = r.stop(); res = f"Сохранено: {path}"
+                paths = r.stop()
+                res = "Сохранено:\n" + "\n".join(paths)
+                applog.info("Запись сохранена: " + "; ".join(paths))
             except Exception as e:
                 res = f"Ошибка: {e}"
+            if notice:
+                res = notice + "\n" + res
 
             def done():
                 self.btn.config(text="● Начать запись", state="normal", color="green"); self.status.config(text=res)
-                if path:
-                    self.last_path = path; self.edit_btn.config(state="normal")
+                if paths:
+                    self.last_path = paths[0]; self.edit_btn.config(state="normal")
             self.root.after(0, done)
         threading.Thread(target=work, daemon=True).start()
+
+    def on_close(self):
+        if self.rec is not None:
+            if not messagebox.askyesno("Выход", "Идёт запись. Остановить, сохранить и выйти?"):
+                return
+            try:
+                self.rec.stop()
+            except Exception as e:
+                applog.exception("Не удалось сохранить запись при выходе", e)
+        if self.hk:
+            self.hk.stop()
+        self.root.destroy()
 
     def open_last_in_editor(self):
         if self.last_path and os.path.exists(self.last_path):
@@ -804,16 +1171,83 @@ class App:
         sf = ScrollFrame(nb); nb.add(sf, text="Настройки")
         f = ttk.Frame(sf.inner, padding=12); f.pack(fill="both", expand=True)
         self.build_no = updater.current_build([app_dir(), getattr(sys, "_MEIPASS", app_dir())])
-        ttk.Label(f, text="Обновление программы", font=("Segoe UI", 13, "bold")).pack(anchor="w")
+        ttk.Label(f, text="Обновление программы", font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(0, 2))
         ttk.Label(f, text=f"Установленная версия: сборка {self.build_no}" if self.build_no else
                   "Установленная версия: запуск из исходников").pack(anchor="w", pady=(4, 8))
         ttk.Label(f, wraplength=560, justify="left", text=(
             "Кнопка проверяет, есть ли на GitHub новая версия, скачивает её, заменяет файлы программы и запускает "
             "её заново. Ваши настройки не затрагиваются.")).pack(anchor="w")
+        ttk.Label(f, text="Ярлык", font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(0, 4))
+        ttk.Label(f, wraplength=560, justify="left", text="Создаёт значок программы на рабочем столе. "
+                  "После обновления программы ярлык остаётся рабочим.").pack(anchor="w")
+        Btn(f, text="Создать ярлык на рабочем столе", command=self.make_shortcut, height=48).pack(fill="x", pady=(8, 18))
         self.ubtn = Btn(f, text="Обновить приложение", command=self.do_update, height=56)
         self.ubtn.pack(fill="x", pady=14)
         self.upb = ttk.Progressbar(f, maximum=100); self.upb.pack(fill="x")
         self.ustatus = ttk.Label(f, text="", wraplength=560, justify="left"); self.ustatus.pack(anchor="w", pady=8)
+        b = updater.backup_build() if updater.has_backup() else 0
+        ttk.Label(f, text=(f"Прежняя версия сохранена: сборка {b}" if b else "Прежняя версия сохраняется при обновлении")
+                  if updater.has_backup() else "Прежняя версия появится после первого обновления").pack(anchor="w")
+        Btn(f, text="Вернуть прежнюю версию", command=self.do_rollback, height=44).pack(fill="x", pady=(6, 18))
+        ttk.Label(f, text="Журнал ошибок", font=("Segoe UI", 13, "bold")).pack(anchor="w")
+        ttk.Label(f, wraplength=560, justify="left", text="Если что-то не работает: нажмите «Скопировать журнал» и вставьте текст "
+                  "в сообщение — по нему сразу видно, в чём причина.").pack(anchor="w")
+        Btn(f, text="Скопировать журнал", command=self.copy_log, height=44).pack(fill="x", pady=(6, 4))
+        Btn(f, text="Открыть папку журнала", command=self.open_log_folder, height=44).pack(fill="x")
+
+    def make_shortcut(self):
+        if not getattr(sys, "frozen", False):
+            messagebox.showinfo("Ярлык", "Ярлык создаётся из собранной программы (AudioVideoRecorder.exe), "
+                                "а не при запуске из исходников."); return
+        exe = sys.executable
+
+        def work():
+            try:
+                path = shortcut.create(exe)
+                self.root.after(0, lambda p=path: messagebox.showinfo("Ярлык", f"Ярлык создан:\n{p}"))
+            except Exception as e:
+                self.root.after(0, lambda m=str(e): messagebox.showerror("Ярлык", f"Не удалось создать ярлык: {m}"))
+        threading.Thread(target=work, daemon=True).start()
+
+    def first_run_prompt(self):
+        """При самом первом запуске предлагаем ярлык на рабочем столе (один раз)."""
+        if not getattr(sys, "frozen", False):
+            return
+        flag = os.path.join(os.environ.get("APPDATA", app_dir()), "AudioVideoRecorder", "first_run.flag")
+        if os.path.exists(flag):
+            return
+        try:
+            os.makedirs(os.path.dirname(flag), exist_ok=True)
+            with open(flag, "w") as f:
+                f.write("1")
+        except Exception:
+            pass
+        if messagebox.askyesno("Ярлык", "Создать ярлык программы на рабочем столе?"):
+            self.make_shortcut()
+
+    def copy_log(self):
+        self.root.clipboard_clear(); self.root.clipboard_append(applog.report(self.build_no)); self.root.update()
+        messagebox.showinfo("Журнал", "Журнал скопирован. Вставьте его в сообщение (Ctrl+V).")
+
+    def open_log_folder(self):
+        try:
+            os.makedirs(applog.log_dir(), exist_ok=True); os.startfile(applog.log_dir())
+        except Exception as e:
+            messagebox.showerror("Журнал", f"Не удалось открыть папку: {e}")
+
+    def do_rollback(self):
+        if not getattr(sys, "frozen", False):
+            messagebox.showinfo("Откат", "Откат работает в собранной программе (AudioVideoRecorder.exe)."); return
+        if self.rec is not None:
+            messagebox.showinfo("Откат", "Сначала остановите запись."); return
+        if not updater.has_backup():
+            messagebox.showinfo("Откат", "Прежней версии пока нет: она сохраняется при первом обновлении."); return
+        b = updater.backup_build()
+        if messagebox.askyesno("Откат", f"Вернуть прежнюю версию{f' (сборка {b})' if b else ''}? Программа перезапустится."):
+            try:
+                updater.launch(updater.prepare_rollback(app_dir())); self.root.destroy()
+            except Exception as e:
+                messagebox.showerror("Откат", str(e))
 
     def _u_done(self, msg):
         self.ubtn.config(state="normal"); self.ustatus.config(text=msg)
@@ -834,17 +1268,19 @@ class App:
                     self.root.after(0, lambda m=msg: self._u_done(m)); return
                 self.root.after(0, lambda: self.ustatus.config(text=f"Найдена сборка {r['build']}. Скачиваю…"))
                 zp = os.path.join(tempfile.gettempdir(), "AudioVideoRecorder_update.zip")
-                updater.download(r["url"], zp, lambda d, t: self.root.after(0, lambda v=(d * 100 / t if t else 0): self.upb.config(value=v)))
-                bat = updater.prepare_update(zp, app_dir())
-                self.root.after(0, lambda: self._u_ready(bat, r["build"]))
+                updater.download(r["url"], zp, lambda d, t: self.root.after(0, lambda v=(d * 100 / t if t else 0): self.upb.config(value=v)),
+                                 sha256=r.get("sha256", ""))
+                bat = updater.prepare_update(zp, app_dir(), old_build=self.build_no)
+                self.root.after(0, lambda: self._u_ready(bat, r["build"], r.get("notes", "")))
             except Exception as e:
                 msg = f"Ошибка: {e}"
                 self.root.after(0, lambda m=msg: self._u_done(m))
         threading.Thread(target=work, daemon=True).start()
 
-    def _u_ready(self, bat, build):
+    def _u_ready(self, bat, build, notes=""):
         self._u_done(f"Сборка {build} загружена.")
-        if messagebox.askyesno("Обновление", f"Сборка {build} загружена. Установить и перезапустить программу?"):
+        news = f"\n\nЧто нового:\n{notes}" if notes else ""
+        if messagebox.askyesno("Обновление", f"Сборка {build} загружена.{news}\n\nУстановить и перезапустить программу?"):
             updater.launch(bat)
             self.root.destroy()
 

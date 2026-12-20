@@ -3,6 +3,9 @@ package com.example.recorder
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.graphics.drawable.Icon
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -45,10 +48,17 @@ object FileIo {
         return uri
     }
 
-    fun notification(ctx: Context, channel: String, title: String, text: String = ""): Notification {
+    fun notification(ctx: Context, channel: String, title: String, text: String = "", stopService: Class<*>? = null): Notification {
         ctx.getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(channel, "Запись", NotificationManager.IMPORTANCE_LOW))
-        return Notification.Builder(ctx, channel).setContentTitle(title).setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
+        val b = Notification.Builder(ctx, channel).setContentTitle(title).setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+        if (stopService != null) {
+            val pi = PendingIntent.getService(ctx, 0, Intent(ctx, stopService).setAction("stop"),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            b.addAction(Notification.Action.Builder(
+                Icon.createWithResource(ctx, android.R.drawable.ic_menu_close_clear_cancel), "Остановить и сохранить", pi).build())
+        }
+        return b.build()
     }
 }
