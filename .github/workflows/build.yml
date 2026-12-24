@@ -7,7 +7,19 @@ permissions:
   contents: write
 
 jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Run tests
+        run: python tests/run_all.py
+
   android:
+    needs: tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,6 +33,7 @@ jobs:
         with: { name: android, path: AudioVideoRecorder.apk }
 
   windows:
+    needs: tests
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,8 +73,11 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          body: build ${{ github.run_number }}
           name: Audio Video Recorder (latest)
+          body: |
+            build ${{ github.run_number }}
+
+            ${{ github.event.head_commit.message }}
           files: |
             out/android/AudioVideoRecorder.apk
             out/windows/AudioVideoRecorder_Windows.zip
